@@ -98,6 +98,13 @@ func keyText(c column) string {
 	return q
 }
 
+// keyTextAliased returns keyText with a unique alias, so it can appear in a
+// SELECT list that already includes the column via selectList without causing
+// ORA-00960 (ambiguous column naming). The alias is "_xferdb_k<i>".
+func keyTextAliased(c column, i int) string {
+	return fmt.Sprintf("%s AS \"_xferdb_k%d\"", keyText(c), i)
+}
+
 // keyParam is the SQL that turns bind parameter :n, a key's text form,
 // back into the column's type.
 func keyParam(c column, n int) string {
@@ -254,7 +261,7 @@ func (s *Source) readKeyset(ctx context.Context, table string, opts adapters.Bat
 	}
 	texts, order := make([]string, len(key)), make([]string, len(key))
 	for i, c := range key {
-		texts[i] = keyText(c)
+		texts[i] = keyTextAliased(c, i)
 		order[i] = quote(c.oracleName)
 	}
 	query := fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s ORDER BY %s FETCH FIRST %d ROWS ONLY`,

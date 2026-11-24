@@ -1053,7 +1053,7 @@ func (c *ChangeSource) readBack(ctx context.Context, conn *sql.Conn, info *liveI
 func (c *ChangeSource) readRows(ctx context.Context, conn *sql.Conn, info *liveInfo, keys map[string][]string, rowids []string, asOf string) (map[string]map[string]interface{}, error) {
 	texts := make([]string, len(info.key))
 	for i, kc := range info.key {
-		texts[i] = keyText(kc)
+		texts[i] = keyTextAliased(kc, i)
 	}
 	head := fmt.Sprintf("SELECT %s, %s FROM %s%s WHERE ", selectList(info.cols), strings.Join(texts, ", "), c.src.from(info.otable), asOf)
 	found := map[string]map[string]interface{}{}
