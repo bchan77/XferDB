@@ -46,22 +46,26 @@ type statsSaverAdapter struct {
 
 func (a *statsSaverAdapter) SaveMigrationStats(ctx context.Context, rec stats.StatsRecord) error {
 	return a.db.SaveMigrationStats(ctx, state.MigrationStatsRecord{
-		MigrationID:     rec.MigrationID,
-		Timestamp:       rec.Timestamp,
-		ElapsedSecs:     rec.ElapsedSecs,
-		Phase:           rec.Phase,
-		RowsTotal:       rec.RowsTotal,
-		RowsTransferred: rec.RowsTransferred,
-		RatePerSec:      rec.RatePerSec,
-		ReadRate:        rec.ReadRate,
-		WriteRate:       rec.WriteRate,
-		TablesTotal:     rec.TablesTotal,
-		TablesDone:      rec.TablesDone,
-		TablesFailed:    rec.TablesFailed,
-		Goroutines:      rec.Goroutines,
-		MemAllocMB:      rec.MemAllocMB,
-		MemSysMB:        rec.MemSysMB,
-		CPUPercent:      rec.CPUPercent,
+		MigrationID:      rec.MigrationID,
+		Timestamp:        rec.Timestamp,
+		ElapsedSecs:      rec.ElapsedSecs,
+		Phase:            rec.Phase,
+		RowsTotal:        rec.RowsTotal,
+		RowsTransferred:  rec.RowsTransferred,
+		RatePerSec:       rec.RatePerSec,
+		ReadRate:         rec.ReadRate,
+		WriteRate:        rec.WriteRate,
+		TablesTotal:      rec.TablesTotal,
+		TablesDone:       rec.TablesDone,
+		TablesFailed:     rec.TablesFailed,
+		Goroutines:       rec.Goroutines,
+		MemAllocMB:       rec.MemAllocMB,
+		MemSysMB:         rec.MemSysMB,
+		CPUPercent:       rec.CPUPercent,
+		BytesTransferred: rec.BytesTransferred,
+		BytesPerSecond:   rec.BytesPerSecond,
+		ReadTimePercent:  rec.ReadTimePercent,
+		WriteTimePercent: rec.WriteTimePercent,
 	})
 }
 
@@ -278,6 +282,7 @@ func (h *MigrationsHandler) launch(mig *adapters.Migration, p *adapters.Project,
 	)
 
 	col.SetSaver(&statsSaverAdapter{db: h.DB})
+	col.SetLatencyProbe(stats.NewLatencyProbe(p.SourceConfig, p.TargetConfig))
 	if h.Metrics != nil {
 		col.SetObserver(h.Metrics.Track(migrationID, p.Name, col))
 	}

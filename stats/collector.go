@@ -27,23 +27,31 @@ type StatsSaver interface {
 // StatsRecord is the data persisted for each stats snapshot.
 // Matches state.MigrationStatsRecord but defined here to avoid import cycle.
 type StatsRecord struct {
-	MigrationID     string
-	Timestamp       time.Time
-	ElapsedSecs     float64
-	Phase           string
-	RowsTotal       int64
-	RowsTransferred int64
-	RatePerSec      float64
-	ReadRate        float64
-	WriteRate       float64
-	TablesTotal     int
-	TablesDone      int
-	TablesFailed    int
-	Goroutines      int
-	MemAllocMB      float64
-	MemSysMB        float64
-	CPUPercent      float64
+	MigrationID      string
+	Timestamp        time.Time
+	ElapsedSecs      float64
+	Phase            string
+	RowsTotal        int64
+	RowsTransferred  int64
+	RatePerSec       float64
+	ReadRate         float64
+	WriteRate        float64
+	TablesTotal      int
+	TablesDone       int
+	TablesFailed     int
+	Goroutines       int
+	MemAllocMB       float64
+	MemSysMB         float64
+	CPUPercent       float64
+	BytesTransferred int64
+	BytesPerSecond   float64
+	ReadTimePercent  float64
+	WriteTimePercent float64
 }
+
+// LatencyProbe is a function that probes connection latency to source and target.
+// Returns latency in milliseconds, or nil if the probe failed.
+type LatencyProbe func(ctx context.Context) (sourceMs, targetMs *float64)
 
 // Collector consumes a stream of engine.ProgressEvents and maintains a
 // thread-safe rolling snapshot of the migration's current statistics.
@@ -52,8 +60,9 @@ type Collector struct {
 	projectID   string
 	events      <-chan engine.ProgressEvent
 	log         *slog.Logger
-	saver       StatsSaver // optional; if set, stats are persisted periodically
-	observer    Observer   // optional; sees every event after it is applied
+	saver       StatsSaver   // optional; if set, stats are persisted periodically
+	observer    Observer     // optional; sees every event after it is applied
+	latency     LatencyProbe // optional; probes connection latency
 
 	mu        sync.RWMutex
 	snapshot  StatsSnapshot
@@ -65,8 +74,19 @@ type Collector struct {
 	tableStarted  map[string]time.Time // for per-table elapsed logging
 
 	// rolling rate calculation
-	lastSampleTime time.Time
-	lastSampleRows int64
+	lastSampleTime  time.Time
+	lastSampleRows  int64
+	lastSampleBytes int64
+
+	// bytes and I/O balance tracking
+	bytesTransferred int64
+	readTimePercent  float64 // EMA of % of batch time spent reading
+	writeTimePercent float64 // EMA of % of batch time spent writing
+
+	// latency tracking
+	lastLatencyProbe time.Time
+	sourceLatencyMs  *float64
+	targetLatencyMs  *float64
 }
 
 // NewCollector creates a Collector for the given migration event stream.
@@ -115,6 +135,12 @@ func (c *Collector) SetSaver(s StatsSaver) {
 	c.saver = s
 }
 
+// SetLatencyProbe sets a function that probes connection latency. Call before Start.
+// The probe is called every ~10 seconds to measure source and target latency.
+func (c *Collector) SetLatencyProbe(probe LatencyProbe) {
+	c.latency = probe
+}
+
 // Start begins consuming events in a background goroutine. It returns when the
 // events channel is closed or ctx is cancelled.
 func (c *Collector) Start(ctx context.Context) {
@@ -148,19 +174,35 @@ func (c *Collector) Start(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(resourceSampleInterval)
 		defer ticker.Stop()
+		sampleCount := 0
 		// Fire immediately so the first stats snapshot already has resource data.
+		sample := engine.SampleResource()
+		// Probe latency on first sample
+		if c.latency != nil {
+			c.probeLatency(ctx)
+			sample.SourceLatencyMs = c.sourceLatencyMs
+			sample.TargetLatencyMs = c.targetLatencyMs
+		}
 		c.apply(engine.ProgressEvent{
 			Kind:     engine.EventResourceSample,
-			Resource: engine.SampleResource(),
+			Resource: sample,
 		})
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				sampleCount++
+				sample := engine.SampleResource()
+				// Probe latency every ~10 seconds (every 3-4 resource samples)
+				if c.latency != nil && sampleCount%3 == 0 {
+					c.probeLatency(ctx)
+				}
+				sample.SourceLatencyMs = c.sourceLatencyMs
+				sample.TargetLatencyMs = c.targetLatencyMs
 				c.apply(engine.ProgressEvent{
 					Kind:     engine.EventResourceSample,
-					Resource: engine.SampleResource(),
+					Resource: sample,
 				})
 			}
 		}
@@ -226,6 +268,21 @@ func (c *Collector) Snapshot() StatsSnapshot {
 	} else {
 		s.ETASeconds = 0
 	}
+
+	// Add bytes and I/O balance metrics
+	s.Rows.BytesTransferred = c.bytesTransferred
+	s.Rows.ReadTimePercent = c.readTimePercent
+	s.Rows.WriteTimePercent = c.writeTimePercent
+
+	// Decay bytes rate alongside row rate
+	if timeSinceLastBatch > 3.0 && s.Rows.BytesPerSecond > 0 {
+		decayFactor := 1.0 - (timeSinceLastBatch-3.0)/12.0
+		if decayFactor < 0.1 {
+			decayFactor = 0.1
+		}
+		s.Rows.BytesPerSecond *= decayFactor
+	}
+
 	return s
 }
 
@@ -246,22 +303,26 @@ func (c *Collector) persistSnapshot(ctx context.Context) {
 	}
 
 	rec := StatsRecord{
-		MigrationID:     snap.MigrationID,
-		Timestamp:       time.Now(),
-		ElapsedSecs:     snap.ElapsedSeconds,
-		Phase:           snap.Phase,
-		RowsTotal:       snap.Rows.Total,
-		RowsTransferred: snap.Rows.Transferred,
-		RatePerSec:      snap.Rows.RatePerSecond,
-		ReadRate:        snap.Rows.ReadRate,
-		WriteRate:       snap.Rows.WriteRate,
-		TablesTotal:     snap.Tables.Total,
-		TablesDone:      snap.Tables.Completed,
-		TablesFailed:    snap.Tables.Failed,
-		Goroutines:      goroutines,
-		MemAllocMB:      memAllocMB,
-		MemSysMB:        memSysMB,
-		CPUPercent:      cpuPercent,
+		MigrationID:      snap.MigrationID,
+		Timestamp:        time.Now(),
+		ElapsedSecs:      snap.ElapsedSeconds,
+		Phase:            snap.Phase,
+		RowsTotal:        snap.Rows.Total,
+		RowsTransferred:  snap.Rows.Transferred,
+		RatePerSec:       snap.Rows.RatePerSecond,
+		ReadRate:         snap.Rows.ReadRate,
+		WriteRate:        snap.Rows.WriteRate,
+		TablesTotal:      snap.Tables.Total,
+		TablesDone:       snap.Tables.Completed,
+		TablesFailed:     snap.Tables.Failed,
+		Goroutines:       goroutines,
+		MemAllocMB:       memAllocMB,
+		MemSysMB:         memSysMB,
+		CPUPercent:       cpuPercent,
+		BytesTransferred: snap.Rows.BytesTransferred,
+		BytesPerSecond:   snap.Rows.BytesPerSecond,
+		ReadTimePercent:  snap.Rows.ReadTimePercent,
+		WriteTimePercent: snap.Rows.WriteTimePercent,
 	}
 
 	if err := c.saver.SaveMigrationStats(ctx, rec); err != nil {
@@ -543,11 +604,13 @@ func (c *Collector) apply(ev engine.ProgressEvent) {
 			break
 		}
 		s.Resource = &ResourceStats{
-			Goroutines: ev.Resource.Goroutines,
-			MemAllocMB: ev.Resource.MemAllocMB,
-			MemSysMB:   ev.Resource.MemSysMB,
-			GCNum:      ev.Resource.GCNum,
-			CPUPercent: ev.Resource.CPUPercent,
+			Goroutines:      ev.Resource.Goroutines,
+			MemAllocMB:      ev.Resource.MemAllocMB,
+			MemSysMB:        ev.Resource.MemSysMB,
+			GCNum:           ev.Resource.GCNum,
+			CPUPercent:      ev.Resource.CPUPercent,
+			SourceLatencyMs: ev.Resource.SourceLatencyMs,
+			TargetLatencyMs: ev.Resource.TargetLatencyMs,
 		}
 	}
 
@@ -565,12 +628,20 @@ func (c *Collector) totalTransferred(ev engine.ProgressEvent) int64 {
 	return total
 }
 
-// updateReadWriteRates computes per-batch EMA read and write rates from timing data.
+// updateReadWriteRates computes per-batch EMA read and write rates, bytes rate,
+// and I/O time balance from timing data.
 func (c *Collector) updateReadWriteRates(s *StatsSnapshot, ev engine.ProgressEvent) {
 	if ev.BatchRows <= 0 {
 		return
 	}
 	const alpha = 0.3
+
+	// Track bytes transferred
+	if ev.BatchBytes > 0 {
+		c.bytesTransferred += ev.BatchBytes
+	}
+
+	// Compute read/write rates in rows/s
 	if ev.ReadDuration > 0 {
 		instant := float64(ev.BatchRows) / ev.ReadDuration.Seconds()
 		if s.Rows.ReadRate == 0 {
@@ -587,24 +658,59 @@ func (c *Collector) updateReadWriteRates(s *StatsSnapshot, ev engine.ProgressEve
 			s.Rows.WriteRate = alpha*instant + (1-alpha)*s.Rows.WriteRate
 		}
 	}
+
+	// Compute I/O time balance (% of batch time spent reading vs writing)
+	totalDuration := ev.ReadDuration + ev.WriteDuration
+	if totalDuration > 0 {
+		instantReadPct := float64(ev.ReadDuration) / float64(totalDuration) * 100
+		instantWritePct := float64(ev.WriteDuration) / float64(totalDuration) * 100
+		if c.readTimePercent == 0 && c.writeTimePercent == 0 {
+			c.readTimePercent = instantReadPct
+			c.writeTimePercent = instantWritePct
+		} else {
+			c.readTimePercent = alpha*instantReadPct + (1-alpha)*c.readTimePercent
+			c.writeTimePercent = alpha*instantWritePct + (1-alpha)*c.writeTimePercent
+		}
+	}
 }
 
-// updateRate computes an exponentially-smoothed rows/sec rate.
+// updateRate computes an exponentially-smoothed rows/sec and bytes/sec rate.
 func (c *Collector) updateRate(s *StatsSnapshot) {
 	now := time.Now()
 	elapsed := now.Sub(c.lastSampleTime).Seconds()
 	if elapsed < 1.0 {
 		return
 	}
-	delta := s.Rows.Transferred - c.lastSampleRows
-	if delta > 0 && elapsed > 0 {
-		instant := float64(delta) / elapsed
+	// Compute rows/sec rate
+	deltaRows := s.Rows.Transferred - c.lastSampleRows
+	if deltaRows > 0 && elapsed > 0 {
+		instant := float64(deltaRows) / elapsed
 		if s.Rows.RatePerSecond == 0 {
 			s.Rows.RatePerSecond = instant
 		} else {
 			s.Rows.RatePerSecond = 0.3*instant + 0.7*s.Rows.RatePerSecond
 		}
 	}
+	// Compute bytes/sec rate
+	deltaBytes := c.bytesTransferred - c.lastSampleBytes
+	if deltaBytes > 0 && elapsed > 0 {
+		instant := float64(deltaBytes) / elapsed
+		if s.Rows.BytesPerSecond == 0 {
+			s.Rows.BytesPerSecond = instant
+		} else {
+			s.Rows.BytesPerSecond = 0.3*instant + 0.7*s.Rows.BytesPerSecond
+		}
+	}
 	c.lastSampleTime = now
 	c.lastSampleRows = s.Rows.Transferred
+	c.lastSampleBytes = c.bytesTransferred
+}
+
+// probeLatency calls the latency probe function and stores the results.
+func (c *Collector) probeLatency(ctx context.Context) {
+	if c.latency == nil {
+		return
+	}
+	c.sourceLatencyMs, c.targetLatencyMs = c.latency(ctx)
+	c.lastLatencyProbe = time.Now()
 }
