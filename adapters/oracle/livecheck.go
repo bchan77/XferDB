@@ -102,15 +102,24 @@ func (s *Source) LiveChecks(ctx context.Context, tables []string) ([]adapters.Li
 		}
 		tables = all
 	}
-	var noKey, badKey, noFlashback []string
+	var noKey, badKey, noFlashback, unstreamable []string
 	scn, _, err := now(ctx, s.db)
 	if err != nil {
 		return nil, err
 	}
 	for _, t := range tables {
-		_, key, otable, err := s.tableKey(ctx, t)
+		cols, key, otable, err := s.tableKey(ctx, t)
 		if err != nil {
 			return nil, err
+		}
+		var bad []string
+		for _, c := range cols {
+			if unstreamableType(c.dataType) {
+				bad = append(bad, c.name+" "+c.dataType)
+			}
+		}
+		if len(bad) > 0 {
+			unstreamable = append(unstreamable, fmt.Sprintf("%s (%s)", t, strings.Join(bad, ", ")))
 		}
 		if len(key) == 0 {
 			noKey = append(noKey, t)
@@ -133,6 +142,8 @@ func (s *Source) LiveChecks(ctx context.Context, tables []string) ([]adapters.Li
 		Fix: fixIf(noKey, "add a primary key to each, or leave them out of the migration")})
 	add(adapters.LiveCheck{Name: "primary keys of supported types", OK: len(badKey) == 0, Detail: detailOr(badKey, "with a key the stream can't carry", len(tables)),
 		Fix: fixIf(badKey, "a live migration needs keys of NUMBER, FLOAT, CHAR, VARCHAR2, DATE, TIMESTAMP or RAW columns; leave these tables out, or migrate them offline")})
+	add(adapters.LiveCheck{Name: "column types LogMiner can decode", OK: len(unstreamable) == 0, Detail: detailOr(unstreamable, "with columns whose changes LogMiner reports as UNSUPPORTED", len(tables)),
+		Fix: fixIf(unstreamable, "leave these tables out of the live migration and migrate them offline (before or at cutover), or store the column as CLOB/BLOB IS JSON instead of the native JSON type")})
 	add(adapters.LiveCheck{Name: "flashback queries on the tables", OK: len(noFlashback) == 0, Detail: detailOr(noFlashback, "that can't be read AS OF an SCN", len(tables)),
 		Fix: fixIf(noFlashback, fmt.Sprintf("GRANT FLASHBACK ON <table> TO %s; for each, or GRANT FLASHBACK ANY TABLE TO %s;", user, user))})
 
@@ -141,6 +152,16 @@ func (s *Source) LiveChecks(ctx context.Context, tables []string) ([]adapters.Li
 			Detail: "undo_retention is " + undo + "s: a change read back later than that comes from the row as it is now, which still converges"})
 	}
 	return checks, nil
+}
+
+// unstreamableType is a column type whose tables LogMiner can't decode:
+// every change to such a table is mined as UNSUPPORTED (operation 255,
+// "Object or Data type Unsupported"), so a live stream would have to stop
+// at the first one. Native JSON is one on 23ai Free. Types the snapshot
+// can't copy either (objects, VARRAY, BFILE) already fail the target's
+// CREATE TABLE.
+func unstreamableType(dataType string) bool {
+	return strings.EqualFold(strings.TrimSpace(dataType), "JSON")
 }
 
 // tryMining starts and ends a LogMiner session over no redo.

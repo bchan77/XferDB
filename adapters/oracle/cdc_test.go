@@ -128,12 +128,44 @@ func TestCollect(t *testing.T) {
 	if !errors.Is(err, errUndecodable) {
 		t.Errorf("undecodable object: %v", err)
 	}
+	// UNSUPPORTED (a native JSON column on 23ai) fails a committed
+	// transaction, naming the table and LogMiner's reason, and is ignored in
+	// a rolled-back one.
+	_, err = cs.collect([]minedRow{
+		{scn: 30, op: opUnsupported, xid: "U1", table: "ITEMS", info: "Object or Data type Unsupported"},
+		{scn: 31, op: opRollback, xid: "U1"},
+	}, open)
+	if err != nil {
+		t.Errorf("rolled-back unsupported change: %v", err)
+	}
+	_, err = cs.collect([]minedRow{
+		{scn: 32, op: opUnsupported, xid: "U2", table: "ITEMS", info: "Object or Data type Unsupported"},
+		{scn: 33, op: opCommit, xid: "U2"},
+	}, open)
+	if !errors.Is(err, errUnsupported) || !strings.Contains(err.Error(), "items") || !strings.Contains(err.Error(), "Object or Data type Unsupported") {
+		t.Errorf("committed unsupported change: %v", err)
+	}
 	_, err = cs.collect([]minedRow{
 		{scn: 23, op: opInsert, xid: "T6", table: "ITEMS", redo: k("")},
 		{scn: 24, op: opCommit, xid: "T6"},
 	}, open)
 	if err == nil || !strings.Contains(err.Error(), "supplemental logging") {
 		t.Errorf("keyless committed change: %v", err)
+	}
+}
+
+func TestContentsQuerySelectsUnsupported(t *testing.T) {
+	info := &liveInfo{name: "items", otable: "ITEMS", key: []column{{name: "id", oracleName: "ID", dataType: "NUMBER"}}}
+	cs := &ChangeSource{src: &Source{owner: "SHOP"}, tables: map[string]*liveInfo{"ITEMS": info}}
+	q, nkey := cs.contentsQuery(100)
+	if nkey != 1 {
+		t.Errorf("nkey = %d", nkey)
+	}
+	if !strings.Contains(q, "OPERATION_CODE IN (1, 2, 3, 5, 9, 10, 11, 29, 255)") {
+		t.Errorf("our tables' UNSUPPORTED rows aren't selected:\n%s", q)
+	}
+	if !strings.Contains(q, "CASE WHEN OPERATION_CODE = 255 THEN NULL ELSE CASE TABLE_NAME WHEN 'ITEMS' THEN DBMS_LOGMNR.MINE_VALUE(REDO_VALUE") {
+		t.Errorf("an UNSUPPORTED row's values are mined:\n%s", q)
 	}
 }
 

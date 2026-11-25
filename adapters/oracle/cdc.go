@@ -364,6 +364,7 @@ const (
 	opLobTrim       = 11
 	opLobErase      = 29
 	opRollback      = 36
+	opUnsupported   = 255 // "Object or Data type Unsupported": a change LogMiner can't decode
 )
 
 // minedRow is one row of V$LOGMNR_CONTENTS.
@@ -821,7 +822,8 @@ func (c *ChangeSource) contentsQuery(upTo uint64) (string, int) {
 				whens = append(whens, fmt.Sprintf("WHEN %s THEN DBMS_LOGMNR.MINE_VALUE(%s, %s)", sqlString(otable), side, sqlString(path)))
 			}
 		}
-		return "CASE TABLE_NAME " + strings.Join(whens, " ") + " END"
+		// An UNSUPPORTED row has no values to mine.
+		return fmt.Sprintf("CASE WHEN OPERATION_CODE = %d THEN NULL ELSE CASE TABLE_NAME %s END END", opUnsupported, strings.Join(whens, " "))
 	}
 	cols := []string{"TO_CHAR(SCN)", "OPERATION_CODE", "RAWTOHEX(XID)", "TABLE_NAME", "ROW_ID", "TO_CHAR(TIMESTAMP, '" + dateFormat + "')", "INFO",
 		"CSF", fmt.Sprintf("CASE WHEN OPERATION_CODE = %d THEN SQL_REDO END", opSelLobLocator)}
@@ -840,9 +842,12 @@ func (c *ChangeSource) contentsQuery(upTo uint64) (string, int) {
 		}
 		ins = append(ins, "TABLE_NAME IN ("+strings.Join(quoted, ", ")+")")
 	}
-	ours := fmt.Sprintf("SEG_OWNER = %s AND (%s) AND OPERATION_CODE IN (%d, %d, %d, %d, %d, %d, %d, %d)",
+	// UNSUPPORTED rows are selected so that a change LogMiner can't decode
+	// (a table with a native JSON column on 23ai) fails the stream rather
+	// than vanishing.
+	ours := fmt.Sprintf("SEG_OWNER = %s AND (%s) AND OPERATION_CODE IN (%d, %d, %d, %d, %d, %d, %d, %d, %d)",
 		sqlString(c.src.owner), strings.Join(ins, " OR "),
-		opInsert, opDelete, opUpdate, opDDL, opSelLobLocator, opLobWrite, opLobTrim, opLobErase)
+		opInsert, opDelete, opUpdate, opDDL, opSelLobLocator, opLobWrite, opLobTrim, opLobErase, opUnsupported)
 	// A change LogMiner can't decode names its table "OBJ# <object id>":
 	// redo written before the table's definition changed, read with the
 	// dictionary as it is now.
@@ -858,6 +863,20 @@ func sqlString(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") 
 // after, and the online dictionary only knows the table as it is now.
 // Which rows it changed is unknown, so the stream can't go on.
 var errUndecodable = errors.New("LogMiner can't decode changes made before the table's definition changed")
+
+// errUnsupported is a committed change LogMiner reports as UNSUPPORTED
+// (operation 255): it can't decode the table's redo at all, typically for
+// a column type it doesn't support (native JSON on 23ai). Which rows
+// changed is unknown, so the stream can't go on.
+var errUnsupported = errors.New("LogMiner can't decode changes to this table")
+
+// unsupportedError names the table and LogMiner's reason.
+func unsupportedError(table, reason string) error {
+	if reason = strings.TrimSpace(reason); reason == "" {
+		reason = "UNSUPPORTED"
+	}
+	return fmt.Errorf("%s: %w (LogMiner: %q); its changes can't be streamed: leave the table out of the live migration, or migrate it offline", table, errUnsupported, reason)
+}
 
 // collect adds mined rows to the open transactions, and returns those that
 // committed; rolled-back ones are dropped.
@@ -893,6 +912,12 @@ func (c *ChangeSource) collect(rows []minedRow, open map[string]*txn) ([]*txn, e
 		}
 		// A problem only matters if the transaction commits: a rolled-back
 		// one is dropped whatever it held.
+		if r.op == opUnsupported {
+			if t.err == nil {
+				t.err = unsupportedError(info.name, r.info)
+			}
+			continue
+		}
 		if r.op != opDDL && strings.Contains(r.info, "Dictionary Mismatch") && t.err == nil {
 			t.err = fmt.Errorf("%s: %w; the stream fell behind across a schema change (ALTER TABLE) and must start over", info.name, errUndecodable)
 		}
