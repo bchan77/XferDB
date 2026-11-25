@@ -50,7 +50,19 @@ type CutoverOptions struct {
 	// arriving after the cutover point: they are drained once more, and
 	// anything written after that is not migrated.
 	IgnoreWrites bool `json:"ignore_writes"`
+	// QuietSeconds is how long the quiet check watches for writes once
+	// drained; 0 means the manager's default (QuietWait, else 3s). A source
+	// whose changes show up late (an application that writes now and then)
+	// may want longer. At most MaxQuietSeconds.
+	QuietSeconds int `json:"quiet_seconds,omitempty"`
 }
+
+// MaxQuietSeconds bounds CutoverOptions.QuietSeconds: the stream keeps
+// running meanwhile, but nothing else can be done with the migration.
+const MaxQuietSeconds = 3600
+
+// ErrQuietSeconds is a QuietSeconds out of range.
+var ErrQuietSeconds = fmt.Errorf("quiet_seconds must be between 0 and %d", MaxQuietSeconds)
 
 // CutoverStep is one step of a cutover as the API reports it.
 type CutoverStep struct {
@@ -67,9 +79,12 @@ type CutoverStatus struct {
 	Error   string        `json:"error,omitempty"`
 	// WritesAfter is how many changes to the migrated tables arrived after
 	// the cutover point, when the quiet check stopped the cutover.
-	WritesAfter uint64     `json:"writes_after,omitempty"`
-	StartedAt   time.Time  `json:"started_at"`
-	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+	WritesAfter uint64 `json:"writes_after,omitempty"`
+	// QuietSeconds is how long this cutover's quiet check waits, so a
+	// client can offer the same for another try.
+	QuietSeconds int        `json:"quiet_seconds"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
 func newCutoverStatus() *CutoverStatus {
@@ -80,7 +95,10 @@ func newCutoverStatus() *CutoverStatus {
 	return st
 }
 
-func (m *Manager) quietWait() time.Duration {
+func (m *Manager) quietWait(opts CutoverOptions) time.Duration {
+	if opts.QuietSeconds > 0 {
+		return time.Duration(opts.QuietSeconds) * time.Second
+	}
 	if m.QuietWait > 0 {
 		return m.QuietWait
 	}
@@ -96,6 +114,9 @@ func (m *Manager) quietWait() time.Duration {
 // constraint that won't go in) leaves the migration streaming, with the
 // reason in Status, to be cut over again.
 func (m *Manager) Cutover(ctx context.Context, id string, opts CutoverOptions) error {
+	if opts.QuietSeconds < 0 || opts.QuietSeconds > MaxQuietSeconds {
+		return ErrQuietSeconds
+	}
 	r := m.get(id)
 	if r == nil {
 		return ErrNotRunning
@@ -118,6 +139,7 @@ func (m *Manager) Cutover(ctx context.Context, id string, opts CutoverOptions) e
 		return ErrNotStreaming
 	}
 	r.cutover = newCutoverStatus()
+	r.cutover.QuietSeconds = int(m.quietWait(opts) / time.Second)
 	cctx, cancel := context.WithCancel(context.Background())
 	r.cutoverCancel = cancel
 	r.mu.Unlock()
@@ -148,7 +170,7 @@ func (r *run) step(name, state, detail string) {
 
 func (m *Manager) runCutover(ctx context.Context, r *run, opts CutoverOptions) {
 	log := m.log().With("migration_id", r.id)
-	log.Info("live.cutover_started", "ignore_writes", opts.IgnoreWrites)
+	log.Info("live.cutover_started", "ignore_writes", opts.IgnoreWrites, "quiet_wait", m.quietWait(opts))
 	fail := func(step string, err error) {
 		r.step(step, "failed", err.Error())
 		now := time.Now().UTC()
@@ -187,12 +209,12 @@ func (m *Manager) runCutover(ctx context.Context, r *run, opts CutoverOptions) {
 	r.step(StepDrain, "done", fmt.Sprintf("applied every change up to %s", src.FormatPosition(pos)))
 
 	// 2. Nothing more may arrive for the migrated tables.
-	r.step(StepQuiet, "running", fmt.Sprintf("waiting %s for writes", m.quietWait()))
+	r.step(StepQuiet, "running", fmt.Sprintf("waiting %s for writes", m.quietWait(opts)))
 	select {
 	case <-ctx.Done():
 		fail(StepQuiet, ctx.Err())
 		return
-	case <-time.After(m.quietWait()):
+	case <-time.After(m.quietWait(opts)):
 	}
 	// A write made while waiting may not have reached capture yet (a
 	// sharded MongoDB cluster's mongos only passes a change on once every

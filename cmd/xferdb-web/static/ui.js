@@ -12,14 +12,24 @@ export function esc(s) {
 
 // confirmModal shows a modal with a message and Confirm/Cancel buttons.
 // Resolves true if confirmed, false otherwise (cancel, backdrop click, Esc).
-export function confirmModal({ title = 'Are you sure?', body = '', confirmLabel = 'Confirm', danger = false } = {}) {
+// With `number` ({ label, value, min, max, unit, hint }) it also asks for a
+// whole number, and resolves to that number (a confirmed 0 is returned as 0,
+// so compare with false) once it is within min..max.
+export function confirmModal({ title = 'Are you sure?', body = '', confirmLabel = 'Confirm', danger = false, number = null } = {}) {
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
     overlay.className = 'modal-overlay';
     overlay.innerHTML = `
       <div class="modal" role="dialog" aria-modal="true">
         <h3>${esc(title)}</h3>
-        <div class="body">${esc(body)}</div>
+        <div class="body">${esc(body)}</div>${number ? `
+        <label class="modal-field">
+          <span>${esc(number.label)}</span>
+          <span class="modal-input"><input type="number" data-field="number" step="1"
+            min="${number.min ?? ''}" max="${number.max ?? ''}" value="${esc(number.value ?? '')}">${number.unit ? ` <span class="unit">${esc(number.unit)}</span>` : ''}</span>
+          ${number.hint ? `<span class="hint">${esc(number.hint)}</span>` : ''}
+          <span class="field-error" data-field="error" hidden></span>
+        </label>` : ''}
         <div class="actions">
           <button class="btn" data-act="cancel">Cancel</button>
           <button class="btn ${danger ? 'danger' : 'primary'}" data-act="ok">${esc(confirmLabel)}</button>
@@ -39,9 +49,26 @@ export function confirmModal({ title = 'Are you sure?', body = '', confirmLabel 
       if (e.target === overlay) done(false);
     });
     overlay.querySelector('[data-act=cancel]').addEventListener('click', () => done(false));
-    overlay.querySelector('[data-act=ok]').addEventListener('click', () => done(true));
+    const input = overlay.querySelector('[data-field=number]');
+    const confirm = () => {
+      if (!input) return done(true);
+      const v = Number(input.value);
+      const lo = number.min ?? -Infinity;
+      const hi = number.max ?? Infinity;
+      if (input.value.trim() === '' || !Number.isInteger(v) || v < lo || v > hi) {
+        const errEl = overlay.querySelector('[data-field=error]');
+        errEl.textContent = `Enter a whole number from ${number.min} to ${number.max}.`;
+        errEl.hidden = false;
+        input.focus();
+        return;
+      }
+      done(v);
+    };
+    overlay.querySelector('[data-act=ok]').addEventListener('click', confirm);
+    if (input) input.addEventListener('keydown', (e) => { if (e.key === 'Enter') confirm(); });
     document.addEventListener('keydown', onKey);
-    overlay.querySelector('[data-act=ok]').focus();
+    (input || overlay.querySelector('[data-act=ok]')).focus();
+    if (input) input.select();
   });
 }
 

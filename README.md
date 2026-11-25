@@ -719,7 +719,7 @@ POST   /api/v1/projects/:id/migrations      # body: {"table_workers":5,"segment_
 GET    /api/v1/projects/:id/migrations
 GET    /api/v1/migrations/:id
 PATCH  /api/v1/migrations/:id               # body: {"action":"pause"|"resume"|"cancel"}
-POST   /api/v1/migrations/:id/cutover       # live migrations (beta); body: {"ignore_writes":false}
+POST   /api/v1/migrations/:id/cutover       # live migrations (beta); body: {"ignore_writes":false,"quiet_seconds":3}
 DELETE /api/v1/migrations/:id               # cancel + delete record
 GET    /api/v1/migrations/:id/stats
 GET    /api/v1/migrations/:id/stats/history # recorded snapshots (every 5s during migration)

@@ -2297,38 +2297,56 @@ function mountLiveActions(actionsEl, area, migId, mig, onDone) {
       }
     });
   }
-  const doCutover = async (ignoreWrites) => {
+  const doCutover = async (ignoreWrites, quietSeconds) => {
     try {
-      await api.cutover(migId, ignoreWrites);
+      await api.cutover(migId, ignoreWrites, quietSeconds);
       onDone();
     } catch (err) {
       area.insertAdjacentHTML('afterbegin', errorBanner('Cutover failed to start: ' + err.message));
     }
   };
+  // The quiet time is asked every time, starting from the last cutover's.
+  const lastQuiet = (mig.live && mig.live.cutover && mig.live.cutover.quiet_seconds) || CUTOVER_QUIET_DEFAULT;
+  const quietField = {
+    label: 'Quiet time: how long to watch the source for writes once drained',
+    value: lastQuiet,
+    min: 1,
+    max: CUTOVER_QUIET_MAX,
+    unit: 'seconds',
+    hint: 'The cutover stops if a change to a migrated table arrives meanwhile. Longer catches an application that writes only now and then; the stream keeps running while it waits.',
+  };
+  const askCutover = async (title) => {
+    const quiet = await confirmModal({
+      title,
+      body: 'Stop every application writing to the source first. The cutover applies the remaining changes, waits the quiet time below to make sure no more arrive, sets the target\'s sequences and identity columns, adds foreign keys and checks, removes the stream from the source and completes the migration, which is then validated.',
+      confirmLabel: 'Cut over',
+      number: quietField,
+    });
+    if (quiet !== false) doCutover(false, quiet);
+  };
   if (phase === 'streaming' && mig.status === 'in_progress' && !cutting) {
     actionsEl.insertAdjacentHTML('afterbegin', '<button class="btn primary" id="cutoverBtn">Cut over</button>');
-    actionsEl.querySelector('#cutoverBtn').addEventListener('click', async () => {
-      const ok = await confirmModal({
-        title: 'Cut over to the target?',
-        body: 'Stop every application writing to the source first. The cutover applies the remaining changes, checks for a few seconds that no more arrive, sets the target\'s sequences, adds foreign keys and checks, removes the stream from the source (a PostgreSQL replication slot) and completes the migration, which is then validated.',
-        confirmLabel: 'Cut over',
-      });
-      if (ok) doCutover(false);
-    });
+    actionsEl.querySelector('#cutoverBtn').addEventListener('click', () => askCutover('Cut over to the target?'));
   }
   const retry = area && area.querySelector('#cutoverRetryBtn');
-  if (retry) retry.addEventListener('click', () => doCutover(false));
+  if (retry) retry.addEventListener('click', () => askCutover('Cut over again?'));
   const anyway = area && area.querySelector('#cutoverAnywayBtn');
   if (anyway) anyway.addEventListener('click', async () => {
-    const ok = await confirmModal({
+    const quiet = await confirmModal({
       title: 'Cut over while writes continue?',
       body: 'Changes still arriving are applied once more, then the stream stops: anything written to the source after that is not migrated.',
       confirmLabel: 'Cut over anyway',
       danger: true,
+      number: quietField,
     });
-    if (ok) doCutover(true);
+    if (quiet !== false) doCutover(true, quiet);
   });
 }
+
+// The server's default quiet time and its limit (cdc/live: quietWait,
+// MaxQuietSeconds).
+const CUTOVER_QUIET_DEFAULT = 3;
+const CUTOVER_QUIET_MAX = 3600;
 
 // mountMigSection renders the migration status/controls card on a project's
 // tables screen: a live-polling progress card with Pause/Resume/Cancel while

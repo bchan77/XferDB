@@ -305,6 +305,10 @@ table.live-checks td { padding: 7px 0; }
 .modal h3 { margin: 0 0 10px; font-size: 15px; }
 .modal .body { font-size: 13px; color: var(--text); margin-bottom: 16px; white-space: pre-wrap; }
 .modal .actions { display: flex; justify-content: flex-end; gap: 8px; }
+.modal .modal-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; margin-bottom: 16px; }
+.modal .modal-field input { width: 8em; }
+.modal .modal-field .unit { color: var(--muted); }
+.modal .modal-field .field-error { color: var(--danger); }
 
 .modal.drawer {
   max-width: 920px;

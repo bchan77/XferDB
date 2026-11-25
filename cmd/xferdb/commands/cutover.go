@@ -27,9 +27,10 @@ var cutoverCmd = &cobra.Command{
 beta.
 
 Stop every application writing to the source first: the cutover drains the
-changes made so far, then checks for a few seconds that no more arrive. If
-some do, it stops and the migration keeps streaming; cut over again once the
-writes have stopped, or pass --ignore-writes to leave later writes behind.
+changes made so far, then checks for a few seconds (--quiet-wait, 3s by
+default) that no more arrive. If some do, it stops and the migration keeps
+streaming; cut over again once the writes have stopped, or pass
+--ignore-writes to leave later writes behind.
 
 Once completed, the migration is validated by the project's settings, and
 the command exits non-zero when a table fails.`,
@@ -37,6 +38,11 @@ the command exits non-zero when a table fails.`,
 		projectFlag, _ := cmd.Flags().GetString("project")
 		yes, _ := cmd.Flags().GetBool("yes")
 		ignoreWrites, _ := cmd.Flags().GetBool("ignore-writes")
+		quietWait, _ := cmd.Flags().GetDuration("quiet-wait")
+		if quietWait < 0 || quietWait > time.Duration(maxQuietSeconds)*time.Second {
+			return fmt.Errorf("--quiet-wait must be between 0 and %s", time.Duration(maxQuietSeconds)*time.Second)
+		}
+		quietSeconds := int((quietWait + time.Second - 1) / time.Second) // round up
 
 		projectName, err := currentProject(projectFlag)
 		if err != nil {
@@ -65,7 +71,7 @@ the command exits non-zero when a table fails.`,
 				return fmt.Errorf("cutover not started")
 			}
 		}
-		validation, err := startCutover(migrationID, ignoreWrites)
+		validation, err := startCutover(migrationID, ignoreWrites, quietSeconds)
 		if err != nil {
 			return err
 		}
@@ -83,14 +89,19 @@ the command exits non-zero when a table fails.`,
 func init() {
 	cutoverCmd.Flags().StringP("project", "p", "", "Project name (overrides current context)")
 	cutoverCmd.Flags().BoolP("yes", "y", false, "Don't ask to confirm the source's writes have stopped")
+	cutoverCmd.Flags().Duration("quiet-wait", 0, "How long to watch the source for writes once drained (e.g. 30s, 2m; at most 1h); 0 uses the server's default, 3s")
 	cutoverCmd.Flags().Bool("ignore-writes", false, "Cut over even if changes keep arriving after the cutover point; they are drained once more, and anything written later is left behind")
 	RootCmd.AddCommand(cutoverCmd)
 }
 
+// maxQuietSeconds matches the server's limit (cdc/live MaxQuietSeconds);
+// the CLI doesn't import the engine side.
+const maxQuietSeconds = 3600
+
 // startCutover asks the server to cut a migration over and returns the
 // validation mode that will follow.
-func startCutover(migrationID string, ignoreWrites bool) (string, error) {
-	body, _ := json.Marshal(map[string]bool{"ignore_writes": ignoreWrites})
+func startCutover(migrationID string, ignoreWrites bool, quietSeconds int) (string, error) {
+	body, _ := json.Marshal(map[string]any{"ignore_writes": ignoreWrites, "quiet_seconds": quietSeconds})
 	resp, err := http.Post(ServerAddr+"/api/v1/migrations/"+migrationID+"/cutover", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("start cutover: %w", err)

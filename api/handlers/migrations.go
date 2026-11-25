@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sort"
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"gitea.homelab.local/nextdevops/XferDB/cdc/live"
 	"gitea.homelab.local/nextdevops/XferDB/engine"
@@ -20,6 +20,7 @@ import (
 	"gitea.homelab.local/nextdevops/XferDB/state"
 	"gitea.homelab.local/nextdevops/XferDB/stats"
 	"gitea.homelab.local/nextdevops/XferDB/validate"
+	"github.com/google/uuid"
 )
 
 // MigrationsHandler holds shared engine/collector maps for migration endpoints.
@@ -103,7 +104,7 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 		AsyncPipeline  *bool    `json:"async_pipeline"`
 		Tables         []string `json:"tables"`
 		// Per-run validation overrides; the project's settings apply otherwise.
-		Validation      *string `json:"validation"`
+		Validation       *string `json:"validation"`
 		ValidationLevel  *string `json:"validation_level"`
 		ValidationSample *int    `json:"validation_sample"`
 		// Mode is "snapshot" (the default) or "live" (#102).
@@ -523,7 +524,8 @@ func (h *MigrationsHandler) PatchMigration(w http.ResponseWriter, r *http.Reques
 
 // Cutover handles POST /api/v1/migrations/{id}/cutover: it starts a live
 // migration's cutover and answers 202 with the stream's status; progress
-// is in GET /migrations/{id} live.cutover. The body may set ignore_writes.
+// is in GET /migrations/{id} live.cutover. The body may set ignore_writes
+// and quiet_seconds (how long the quiet check waits; 0 = the default, 3s).
 func (h *MigrationsHandler) Cutover(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	mig, err := h.DB.GetMigration(r.Context(), id)
@@ -536,9 +538,14 @@ func (h *MigrationsHandler) Cutover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var opts live.CutoverOptions
-	json.NewDecoder(r.Body).Decode(&opts) //nolint:errcheck // the body is optional
+	if err := json.NewDecoder(r.Body).Decode(&opts); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid body: "+err.Error())
+		return
+	}
 	if err := h.Live.Cutover(r.Context(), id, opts); err != nil {
 		switch {
+		case errors.Is(err, live.ErrQuietSeconds):
+			writeError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, live.ErrNotRunning), errors.Is(err, live.ErrNotStreaming),
 			errors.Is(err, live.ErrPaused), errors.Is(err, live.ErrCutoverRunning):
 			writeError(w, http.StatusConflict, err.Error())
@@ -547,7 +554,7 @@ func (h *MigrationsHandler) Cutover(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	h.Log.Info("migration.cutover_started", "migration_id", id, "ignore_writes", opts.IgnoreWrites)
+	h.Log.Info("migration.cutover_started", "migration_id", id, "ignore_writes", opts.IgnoreWrites, "quiet_seconds", opts.QuietSeconds)
 	st, _ := h.Live.Status(id)
 	// The validation that follows a completed cutover, so a client knows
 	// whether to wait for one.

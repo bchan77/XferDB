@@ -4,6 +4,15 @@ All notable changes to XferDB are documented here.
 
 ## [Unreleased]
 
+### Added
+- **Choose the cutover's quiet time.** The *Cut over* dialog asks how long to watch the source
+  for writes once drained (3 seconds by default, up to an hour; it starts from the last cutover's
+  value), and so do *Cut over again* and *Cut over anyway*. On the CLI it is
+  `xferdb cutover --quiet-wait 30s`; in the API, `quiet_seconds` in the body of
+  `POST /migrations/:id/cutover` (400 outside 0–3600). A cutover's status reports the
+  `quiet_seconds` it used. An invalid JSON body for that request is now refused (400) instead of
+  being ignored.
+
 ## [1.3.0] - 2026-11-20
 
 Oracle as a migration source (copy and live, beta), live migration from MongoDB (beta), and
