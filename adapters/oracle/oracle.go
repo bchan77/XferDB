@@ -141,7 +141,7 @@ type column struct {
 	dataType   string // ALL_TAB_COLUMNS.DATA_TYPE
 	typ        string // the PostgreSQL-spelled type XferDB reports
 	conv       convKind
-	charLen    int // CHAR/VARCHAR2 length in characters
+	charLen    int // CHAR/VARCHAR2 length in characters, RAW length in bytes
 }
 
 // convKind is how ReadBatch turns a go-ora value into the value a target
@@ -156,6 +156,11 @@ const (
 	convBool              // BOOLEAN (23ai): "1"/"0" -> bool
 	convInterval          // INTERVAL ...: Oracle text -> ISO 8601 duration
 )
+
+// maxVarbinaryRAW is the longest RAW reported as varbinary(n): RAW is at
+// most 2000 bytes unless MAX_STRING_SIZE is EXTENDED (32767), and a few
+// columns that wide would pass MySQL's 65,535-byte row limit.
+const maxVarbinaryRAW = 2000
 
 // mapType turns a column's catalog description into the PostgreSQL-spelled
 // type XferDB reports, and the conversion its values need. precision and
@@ -204,6 +209,11 @@ func mapType(dataType string, charLength, precision, scale int) (string, convKin
 		return fmt.Sprintf("char(%d)", charLength), convNone
 	case dt == "CLOB", dt == "NCLOB", dt == "LONG":
 		return "text", convNone
+	case dt == "RAW" && charLength > 0 && charLength <= maxVarbinaryRAW:
+		// varbinary(n) rather than bytea keeps the length, which a MySQL
+		// target needs to index the column (a LONGBLOB takes no index
+		// without a prefix length); the other targets read it as bytea.
+		return fmt.Sprintf("varbinary(%d)", charLength), convNone
 	case dt == "BLOB", dt == "RAW", dt == "LONG RAW":
 		return "bytea", convNone
 	case dt == "DATE":

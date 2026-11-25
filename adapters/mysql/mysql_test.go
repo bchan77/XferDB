@@ -82,3 +82,18 @@ func TestMySQLKeyableType(t *testing.T) {
 		}
 	}
 }
+
+// An index on a TEXT/BLOB column fails with Error 1170 unless it names a
+// prefix length; an Oracle RAW reported as bytea used to become LONGBLOB.
+func TestNeedsPrefix(t *testing.T) {
+	for _, dt := range []string{"text", "longtext", "blob", "longblob", "mediumblob", "tinytext"} {
+		if !needsPrefix(dt) {
+			t.Errorf("needsPrefix(%q) = false", dt)
+		}
+	}
+	for _, dt := range []string{"varchar", "varbinary", "char", "binary", "int", "json", "datetime"} {
+		if needsPrefix(dt) {
+			t.Errorf("needsPrefix(%q) = true", dt)
+		}
+	}
+}
