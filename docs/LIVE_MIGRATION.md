@@ -298,8 +298,14 @@ When you're ready to switch the applications to the target:
 The cutover runs these steps, shown as they go:
 
 1. Apply every change up to the source's current position.
-2. Check, for a few seconds, that no more changes to the migrated tables
-   arrive.
+2. Wait the **quiet time** (3 seconds unless you set it), then check that no
+   changes to the migrated tables arrived meanwhile. The *Cut over* dialog asks
+   for it, starting from the last cutover's value; on the CLI it is
+   `xferdb cutover --quiet-wait 30s` (at most an hour). A longer quiet time
+   catches an application that writes only now and then. On a source whose
+   changes show up late (Oracle 21c, up to `archive_lag_target`) the check also
+   waits until capture has read past the end of the quiet time, so it can take
+   longer than the time you set.
 3. Set the target's sequences to the source's values (PostgreSQL targets), and
    move every identity or `AUTO_INCREMENT` column past the migrated keys and
    the source's own next value (PostgreSQL, YugabyteDB and MySQL targets), so
