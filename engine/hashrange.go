@@ -200,7 +200,8 @@ func (e *Engine) transferTableHashRanges(ctx context.Context, schema adapters.Ta
 				if err == nil && batch.Size > 0 {
 					e.emit(ProgressEvent{
 						Kind: EventBatch, TableName: table, RowsTransferred: n, RowsTotal: total,
-						BatchRows: batch.Size, ReadDuration: readDur, WriteDuration: writeDur, Timestamp: time.Now(),
+						BatchRows: batch.Size, BatchBytes: EstimateBatchBytes(batch.Records),
+						ReadDuration: readDur, WriteDuration: writeDur, Timestamp: time.Now(),
 					})
 				}
 				progressMu.Unlock()

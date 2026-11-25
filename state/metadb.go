@@ -242,6 +242,17 @@ func (m *MetaDB) migrate() error {
 			return err
 		}
 	}
+	// Enhanced metrics: bytes transferred and I/O time balance.
+	for _, col := range []string{
+		"bytes_transferred INTEGER NOT NULL DEFAULT 0",
+		"bytes_per_second REAL NOT NULL DEFAULT 0",
+		"read_time_percent REAL NOT NULL DEFAULT 0",
+		"write_time_percent REAL NOT NULL DEFAULT 0",
+	} {
+		if err := m.addColumnIfMissing("migration_stats", col); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

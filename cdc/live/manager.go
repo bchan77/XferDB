@@ -75,7 +75,9 @@ type Status struct {
 	CatchUpPos string `json:"catch_up_pos,omitempty"`
 	// QueueBytes is the size of the queue on the server's disk.
 	QueueBytes int64 `json:"queue_bytes"`
-	Paused     bool  `json:"paused,omitempty"`
+	// QueueWriteRate is the rate the queue is growing, in bytes/s.
+	QueueWriteRate *float64 `json:"queue_write_rate,omitempty"`
+	Paused         bool     `json:"paused,omitempty"`
 	// SchemaChange is the schema change on the source the migration is
 	// paused at, until resuming accepts it.
 	SchemaChange *cdc.SchemaChange `json:"schema_change,omitempty"`
@@ -144,11 +146,19 @@ type run struct {
 	// applied is apply's ChangesApplied over the last rateWindow, for the
 	// change rate.
 	applied []appliedSample
+	// queueBytes tracks queue size samples over the last rateWindow,
+	// for the queue write rate.
+	queueBytes []queueBytesSample
 }
 
 type appliedSample struct {
 	at    time.Time
 	total int64
+}
+
+type queueBytesSample struct {
+	at    time.Time
+	bytes int64
 }
 
 // rateWindow is how far back the change rate looks.
@@ -171,6 +181,27 @@ func (r *run) changeRate(now time.Time, total int64) *float64 {
 	rate := float64(total-first.total) / secs
 	if rate < 0 { // apply restarted without its saved counts
 		rate = 0
+	}
+	return &rate
+}
+
+// queueWriteRate records the queue size and returns the queue growth rate
+// in bytes/s over the last rateWindow, or nil until it has two samples.
+func (r *run) queueWriteRate(now time.Time, bytes int64) *float64 {
+	r.queueBytes = append(r.queueBytes, queueBytesSample{now, bytes})
+	cut := 0
+	for cut < len(r.queueBytes)-1 && now.Sub(r.queueBytes[cut].at) > rateWindow {
+		cut++
+	}
+	r.queueBytes = r.queueBytes[cut:]
+	first := r.queueBytes[0]
+	secs := now.Sub(first.at).Seconds()
+	if len(r.queueBytes) < 2 || secs <= 0 {
+		return nil
+	}
+	rate := float64(bytes-first.bytes) / secs
+	if rate < 0 {
+		rate = 0 // queue shrunk (apply caught up)
 	}
 	return &rate
 }
@@ -665,6 +696,10 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 	}
 
 	r.mu.Lock()
+	// Calculate queue write rate (must be inside lock since it modifies r.queueBytes)
+	if st.QueueBytes > 0 {
+		st.QueueWriteRate = r.queueWriteRate(time.Now(), st.QueueBytes)
+	}
 	r.status = st
 	r.mu.Unlock()
 

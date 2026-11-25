@@ -49,18 +49,24 @@ type TableDetail struct {
 
 // RowStats tracks row-level transfer progress and throughput.
 type RowStats struct {
-	Total         int64
-	Transferred   int64
-	RatePerSecond float64 // overall throughput (rows written/s), time-windowed
-	ReadRate      float64 // source read throughput (rows/s), per-batch EMA
-	WriteRate     float64 // target write throughput (rows/s), per-batch EMA
+	Total            int64
+	Transferred      int64
+	RatePerSecond    float64 // overall throughput (rows written/s), time-windowed
+	ReadRate         float64 // source read throughput (rows/s), per-batch EMA
+	WriteRate        float64 // target write throughput (rows/s), per-batch EMA
+	BytesTransferred int64   // total bytes transferred (estimated)
+	BytesPerSecond   float64 // throughput in bytes/s
+	ReadTimePercent  float64 // % of batch time spent reading (0-100)
+	WriteTimePercent float64 // % of batch time spent writing (0-100)
 }
 
 // ResourceStats holds point-in-time process resource consumption for a migration.
 type ResourceStats struct {
-	Goroutines int     // current goroutine count
-	MemAllocMB float64 // heap allocation (MiB)
-	MemSysMB   float64 // total OS memory obtained (MiB)
-	GCNum      uint32  // completed GC cycles
-	CPUPercent  float64 // fraction of one CPU; multiply by GOMAXPROCS for total
+	Goroutines      int      // current goroutine count
+	MemAllocMB      float64  // heap allocation (MiB)
+	MemSysMB        float64  // total OS memory obtained (MiB)
+	GCNum           uint32   // completed GC cycles
+	CPUPercent      float64  // fraction of one CPU; multiply by GOMAXPROCS for total
+	SourceLatencyMs *float64 // connection latency to source (ms), nil if not measured recently
+	TargetLatencyMs *float64 // connection latency to target (ms), nil if not measured recently
 }

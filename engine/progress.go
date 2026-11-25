@@ -35,11 +35,13 @@ const (
 
 // ResourceSample holds a point-in-time snapshot of process resource usage.
 type ResourceSample struct {
-	Goroutines int     // current number of goroutines
-	MemAllocMB float64 // heap memory currently allocated (MiB)
-	MemSysMB   float64 // total memory obtained from the OS (MiB)
-	GCNum      uint32  // number of completed GC cycles
-	CPUPercent float64 // % of one logical CPU; >100 means multiple cores in use
+	Goroutines      int      // current number of goroutines
+	MemAllocMB      float64  // heap memory currently allocated (MiB)
+	MemSysMB        float64  // total memory obtained from the OS (MiB)
+	GCNum           uint32   // number of completed GC cycles
+	CPUPercent      float64  // % of one logical CPU; >100 means multiple cores in use
+	SourceLatencyMs *float64 // connection latency to source (ms), nil if not measured recently
+	TargetLatencyMs *float64 // connection latency to target (ms), nil if not measured recently
 }
 
 // ProgressEvent is emitted by the engine after each meaningful state change.
@@ -57,6 +59,7 @@ type ProgressEvent struct {
 	Err             error // set only for EventError
 	// Batch timing — set only for EventBatch; used to compute separate read/write rates.
 	BatchRows     int           // rows in this specific batch (not cumulative)
+	BatchBytes    int64         // estimated bytes in this batch
 	ReadDuration  time.Duration // time spent in source.ReadBatch
 	WriteDuration time.Duration // time spent in target.WriteBatch
 	// Post-schema progress — set only for EventPostSchemaItem.
@@ -104,5 +107,69 @@ func SampleResource() *ResourceSample {
 		MemSysMB:   float64(ms.Sys) / 1024 / 1024,
 		GCNum:      ms.NumGC,
 		CPUPercent: cpuPercent,
+	}
+}
+
+// EstimateBatchBytes estimates the byte size of a batch by sampling a few
+// records and extrapolating. This is a heuristic; actual network/disk bytes
+// will vary based on encoding and compression.
+func EstimateBatchBytes(records []map[string]interface{}) int64 {
+	if len(records) == 0 {
+		return 0
+	}
+	// Sample up to 10 records evenly distributed across the batch.
+	sampleSize := min(10, len(records))
+	step := len(records) / sampleSize
+	if step < 1 {
+		step = 1
+	}
+	var totalBytes int64
+	sampled := 0
+	for i := 0; i < len(records) && sampled < sampleSize; i += step {
+		totalBytes += estimateRecordSize(records[i])
+		sampled++
+	}
+	if sampled == 0 {
+		return 0
+	}
+	avgSize := totalBytes / int64(sampled)
+	return avgSize * int64(len(records))
+}
+
+// estimateRecordSize estimates the byte size of a single record.
+func estimateRecordSize(record map[string]interface{}) int64 {
+	var size int64
+	for _, v := range record {
+		size += estimateValueSize(v)
+	}
+	return size
+}
+
+// estimateValueSize estimates the byte size of a value.
+func estimateValueSize(v interface{}) int64 {
+	switch val := v.(type) {
+	case nil:
+		return 0
+	case bool:
+		return 1
+	case int:
+		return 8
+	case int8, uint8:
+		return 1
+	case int16, uint16:
+		return 2
+	case int32, uint32, float32:
+		return 4
+	case int64, uint64, float64:
+		return 8
+	case string:
+		return int64(len(val))
+	case []byte:
+		return int64(len(val))
+	case time.Time:
+		return 8
+	default:
+		// For complex types (slices, maps, etc.), estimate ~100 bytes.
+		return 100
 	}
 }
