@@ -438,7 +438,9 @@ func (t *Target) writeBatchCopy(ctx context.Context, table string, batch *adapte
 		// []byte, which would otherwise get corrupted into bytea gibberish for
 		// any non-bytea column. Convert those to string first so they're copied
 		// as plain text; only genuine bytea columns keep []byte encoding.
-		isBytea[c.Name] = strings.EqualFold(c.Type, "bytea")
+		// The schema may be the source's as given to CreateTable, so map
+		// its type: varbinary(n), longblob and the like are bytea here.
+		isBytea[c.Name] = strings.EqualFold(mapTypeToPostgres(c.Type), "bytea")
 	}
 
 	tx, err := t.db.BeginTx(ctx, nil)

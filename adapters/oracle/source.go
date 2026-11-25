@@ -200,7 +200,7 @@ func (s *Source) columns(ctx context.Context, table string) ([]column, string, e
 		return nil, "", err
 	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT column_name, data_type, NVL(char_length, 0), NVL(data_precision, -1), NVL(data_scale, -1), identity_column
+SELECT column_name, data_type, CASE WHEN data_type = 'RAW' THEN data_length ELSE NVL(char_length, 0) END, NVL(data_precision, -1), NVL(data_scale, -1), identity_column
 FROM all_tab_columns
 WHERE owner = :1 AND table_name = :2
 ORDER BY column_id`, s.owner, otable)

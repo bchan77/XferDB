@@ -130,9 +130,25 @@ func (t *Target) CreateIndexes(ctx context.Context, table string, indexes []adap
 		if count > 0 {
 			continue // already exists — idempotent on resume
 		}
+		types, err := t.columnDataTypes(ctx, table)
+		if err != nil {
+			return fmt.Errorf("create index %s on %s: %w", idx.Name, table, err)
+		}
 		cols := make([]string, len(idx.Columns))
 		for i, c := range idx.Columns {
 			cols[i] = quote(c)
+			if !needsPrefix(types[strings.ToLower(c)]) {
+				continue
+			}
+			// MySQL indexes a TEXT/BLOB column only by a prefix (Error 1170).
+			// For a plain index that only costs selectivity. A unique one
+			// would treat rows sharing the prefix as duplicates, and the
+			// upsert would then merge them, so it is refused instead.
+			if idx.Unique {
+				return fmt.Errorf("create unique index %s on %s: column %s is %s, which MySQL can only index by a prefix, and a prefix would make different values collide; give the column a VARCHAR/VARBINARY type with a plan override, or leave the table out",
+					idx.Name, table, c, strings.ToUpper(types[strings.ToLower(c)]))
+			}
+			cols[i] += fmt.Sprintf("(%d)", indexPrefixLength)
 		}
 		unique := ""
 		if idx.Unique {
@@ -145,6 +161,42 @@ func (t *Target) CreateIndexes(ctx context.Context, table string, indexes []adap
 		}
 	}
 	return nil
+}
+
+// indexPrefixLength is the prefix a TEXT/BLOB column is indexed by: 255
+// characters of utf8mb4 is 1020 bytes, so three such columns still fit
+// InnoDB's 3072-byte key limit.
+const indexPrefixLength = 255
+
+// needsPrefix reports whether MySQL indexes a column of this DATA_TYPE only
+// by a prefix length.
+func needsPrefix(dataType string) bool {
+	switch dataType {
+	case "tinytext", "text", "mediumtext", "longtext",
+		"tinyblob", "blob", "mediumblob", "longblob":
+		return true
+	}
+	return false
+}
+
+// columnDataTypes reads the table's DATA_TYPE per lower-cased column name.
+func (t *Target) columnDataTypes(ctx context.Context, table string) (map[string]string, error) {
+	rows, err := t.db.QueryContext(ctx, `
+		SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS
+		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`, table)
+	if err != nil {
+		return nil, fmt.Errorf("read column types: %w", err)
+	}
+	defer rows.Close()
+	types := make(map[string]string)
+	for rows.Next() {
+		var name, dataType string
+		if err := rows.Scan(&name, &dataType); err != nil {
+			return nil, err
+		}
+		types[strings.ToLower(name)] = strings.ToLower(dataType)
+	}
+	return types, rows.Err()
 }
 
 func (t *Target) CreateConstraints(ctx context.Context, table string, fks []adapters.ForeignKey, checks []adapters.CheckConstraint) error {
