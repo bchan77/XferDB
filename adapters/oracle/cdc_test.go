@@ -140,21 +140,56 @@ func TestCollect(t *testing.T) {
 func TestFlushed(t *testing.T) {
 	cs := &ChangeSource{}
 	t0 := time.Now()
-	if cs.flushed(t0) != 0 {
+	if scn, at := cs.flushed(t0); scn != 0 || at != 0 {
 		t.Error("nothing sampled yet")
 	}
-	cs.sample(t0, 100)
-	cs.sample(t0.Add(2*time.Second), 200)
-	cs.sample(t0.Add(6*time.Second), 300)
-	if got := cs.flushed(t0.Add(6 * time.Second)); got != 100 {
-		t.Errorf("flushed at 6s = %d, want 100 (sampled 6s before)", got)
+	cs.sample(t0, 100, 1000)
+	cs.sample(t0.Add(2*time.Second), 200, 3000)
+	cs.sample(t0.Add(6*time.Second), 300, 7000)
+	if scn, at := cs.flushed(t0.Add(6 * time.Second)); scn != 100 || at != 1000 {
+		t.Errorf("flushed at 6s = %d @ %d, want 100 @ 1000 (sampled 6s before)", scn, at)
 	}
-	if got := cs.flushed(t0.Add(7 * time.Second)); got != 200 {
-		t.Errorf("flushed at 7s = %d, want 200", got)
+	if scn, at := cs.flushed(t0.Add(7 * time.Second)); scn != 200 || at != 3000 {
+		t.Errorf("flushed at 7s = %d @ %d, want 200 @ 3000", scn, at)
 	}
-	cs.sample(t0.Add(20*time.Second), 400)
+	cs.sample(t0.Add(20*time.Second), 400, 21000)
 	if len(cs.samples) > 2 {
 		t.Errorf("old samples kept: %v", cs.samples)
+	}
+}
+
+// An idle stream's position must carry a time for its own SCN, not the last
+// change's: with none since, "behind source" grew by the minute (31m on an
+// idle source after a restart) while capture was seconds behind.
+func TestIdleTime(t *testing.T) {
+	const sent = 1_000_000_000
+	rows := []minedRow{{scn: 10, at: sent + 5e6}, {scn: 20, at: sent + 9e6}, {scn: 30, at: sent + 20e6}}
+	for _, tc := range []struct {
+		name  string
+		end   uint64
+		endAt int64
+		rows  []minedRow
+		want  int64
+	}{
+		{"known time for end", 25, sent + 12e6, rows, sent + 12e6},
+		{"newest row at or before end", 25, 0, rows, sent + 9e6},
+		{"rows past end are left out", 15, 0, rows, sent + 5e6},
+		{"no rows: last sent", 25, 0, nil, sent},
+		{"rows older than the last sent", 25, 0, []minedRow{{scn: 5, at: sent - 1e6}}, sent},
+	} {
+		if got := idleTime(tc.end, tc.endAt, tc.rows, sent); got != tc.want {
+			t.Errorf("%s: idleTime = %d, want %d", tc.name, got, tc.want)
+		}
+	}
+
+	// The case the bug hit: online redo, nothing mined, the window ending at
+	// the flushed sample. Its source time is now what the position carries.
+	cs := &ChangeSource{}
+	t0 := time.Now()
+	cs.sample(t0, 500, sent+1800e6)
+	scn, at := cs.flushed(t0.Add(flushLag))
+	if got := idleTime(scn, at, nil, sent); got != sent+1800e6 {
+		t.Errorf("idle at the flushed SCN: time %d, want the sample's %d", got, int64(sent+1800e6))
 	}
 }
 

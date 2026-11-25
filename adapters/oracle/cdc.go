@@ -59,7 +59,7 @@ type ChangeSource struct {
 	mu                sync.Mutex
 	acked, sent, idle position
 	archivedOnly      bool
-	samples           []scnSample // the current SCN as polled, for flushed
+	samples           []scnSample // the current SCN and time as polled, for flushed
 
 	poll   time.Duration // wait between mining windows once caught up
 	window uint64        // most SCNs mined in one window
@@ -534,14 +534,14 @@ func (c *ChangeSource) Stream(ctx context.Context, from cdc.Position, out chan<-
 			// at each commit and at least every 3 seconds. Redo up to the
 			// last COMMIT mined is on disk, and so is what was the current
 			// SCN a few seconds ago; what lies past both is mined again.
-			safe := c.flushed(time.Now())
+			safe, safeAt := c.flushed(time.Now())
 			for _, r := range rows {
 				if r.op == opCommit && r.scn > safe {
-					safe = r.scn
+					safe, safeAt = r.scn, r.at
 				}
 			}
 			if safe < end {
-				end, endAt, caughtUp = safe, 0, true
+				end, endAt, caughtUp = safe, safeAt, true
 			}
 		}
 		kept := rows[:0]
@@ -600,10 +600,7 @@ func (c *ChangeSource) Stream(ctx context.Context, from cdc.Position, out chan<-
 		for _, o := range open {
 			restart = min(restart, o.first)
 		}
-		if endAt == 0 {
-			endAt = sentUpTo.At
-		}
-		c.noteIdle(position{Restart: restart, Commit: end, XID: "~", At: endAt})
+		c.noteIdle(position{Restart: restart, Commit: end, XID: "~", At: idleTime(end, endAt, rows, sentUpTo.At)})
 		if caughtUp {
 			if err := sleep(ctx, c.poll); err != nil {
 				return err
@@ -642,7 +639,7 @@ func (c *ChangeSource) endSCN(ctx context.Context, conn *sql.Conn) (uint64, int6
 	if !c.archived() {
 		scn, at, err := now(ctx, conn)
 		if err == nil {
-			c.sample(time.Now(), scn)
+			c.sample(time.Now(), scn, at)
 		}
 		return scn, at, err
 	}
@@ -664,11 +661,32 @@ FROM v$archived_log WHERE status = 'A' AND deleted = 'NO'`).Scan(&scn, &at)
 // least every 3 seconds.
 const flushLag = 5 * time.Second
 
-// sample remembers the current SCN at a time, for flushed.
-func (c *ChangeSource) sample(at time.Time, scn uint64) {
+// idleTime is the source time to give the idle position at SCN end: endAt
+// when the window knows it, else the newest time of a row mined at or before
+// end (no later than end's own time), else that of the last transaction sent.
+// It used to be the last one sent whenever endAt was unknown, which on a
+// stream with no changes left it there while the SCN moved on, so "behind
+// source" grew with the time since the last change (31 minutes on an idle
+// source) rather than showing how far capture really was.
+func idleTime(end uint64, endAt int64, rows []minedRow, sentAt int64) int64 {
+	if endAt != 0 {
+		return endAt
+	}
+	at := sentAt
+	for _, r := range rows {
+		if r.scn <= end && r.at > at {
+			at = r.at
+		}
+	}
+	return at
+}
+
+// sample remembers the current SCN and the source's time for it (sourceAt,
+// Unix microseconds), polled at a local time, for flushed.
+func (c *ChangeSource) sample(at time.Time, scn uint64, sourceAt int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.samples = append(c.samples, scnSample{at, scn})
+	c.samples = append(c.samples, scnSample{at, scn, sourceAt})
 	// Keep the newest sample old enough, and those after it.
 	keep := 0
 	for i, s := range c.samples {
@@ -679,23 +697,24 @@ func (c *ChangeSource) sample(at time.Time, scn uint64) {
 	c.samples = c.samples[keep:]
 }
 
-// flushed is an SCN whose redo is on disk by now: the current SCN at least
-// flushLag ago, or 0 when the stream hasn't run that long.
-func (c *ChangeSource) flushed(now time.Time) uint64 {
+// flushed is an SCN whose redo is on disk by now, the current SCN at least
+// flushLag ago, and the source's time for it; 0, 0 when the stream hasn't
+// run that long.
+func (c *ChangeSource) flushed(now time.Time) (scn uint64, sourceAt int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var scn uint64
 	for _, s := range c.samples {
 		if now.Sub(s.at) >= flushLag {
-			scn = s.scn
+			scn, sourceAt = s.scn, s.sourceAt
 		}
 	}
-	return scn
+	return scn, sourceAt
 }
 
 type scnSample struct {
-	at  time.Time
-	scn uint64
+	at       time.Time // local time it was polled
+	scn      uint64
+	sourceAt int64 // the source's time (SYSDATE) then, Unix microseconds
 }
 
 // loadTables resolves the migrated tables and their keys.
