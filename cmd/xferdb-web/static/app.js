@@ -112,7 +112,7 @@ function parseMongoURI(uri) {
       result.database = dbMatch[1];
     }
     // Check for query params that indicate advanced config
-    if (uri.includes('replicaSet=') || uri.includes('authSource=')) {
+    if (uri.includes('replicaSet=') || uri.includes('authSource=') || uri.includes('directConnection=')) {
       result.isAdvanced = true;
       result.dsn = uri;
     }
