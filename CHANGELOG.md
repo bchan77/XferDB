@@ -13,6 +13,14 @@ All notable changes to XferDB are documented here.
   `quiet_seconds` it used. An invalid JSON body for that request is now refused (400) instead of
   being ignored.
 
+### Fixed
+- **Oracle live migrations no longer lose changes to tables LogMiner can't decode.** On 23ai,
+  LogMiner reports every change to a table with a native `JSON` column as *UNSUPPORTED*, and the
+  stream skipped those rows: it looked healthy, but nothing was applied for those tables. Such a
+  change now fails the migration, naming the table and LogMiner's reason. Readiness also fails
+  these tables up front ("column types LogMiner can decode"), so leave them out or migrate them
+  offline.
+
 ## [1.3.0] - 2026-11-20
 
 Oracle as a migration source (copy and live, beta), live migration from MongoDB (beta), and

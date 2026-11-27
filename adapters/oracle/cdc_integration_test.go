@@ -280,3 +280,98 @@ func describe(cs []cdc.Change) string {
 	}
 	return b.String()
 }
+
+// TestChangeStreamUnsupported: a table LogMiner can't decode (a native
+// JSON column on 23ai, mined as UNSUPPORTED) fails the stream at its first
+// committed change, naming the table, rather than losing it; and the
+// readiness check says so beforehand. Readiness and the stream must agree:
+// if this server's LogMiner does decode the table, readiness mustn't fail
+// it.
+func TestChangeStreamUnsupported(t *testing.T) {
+	dsn := os.Getenv("XFERDB_TEST_ORACLE_LIVE")
+	if dsn == "" {
+		t.Skip("XFERDB_TEST_ORACLE_LIVE not set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	defer cancel()
+	db, err := sql.Open("oracle", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.ExecContext(ctx, "DROP TABLE xl_json PURGE") //nolint:errcheck // may not exist
+	for _, s := range []string{
+		`CREATE TABLE xl_json (id NUMBER(10) PRIMARY KEY, doc JSON)`,
+		`INSERT INTO xl_json VALUES (1, JSON('{"a":1}'))`,
+		`COMMIT`,
+	} {
+		if _, err := db.ExecContext(ctx, s); err != nil {
+			t.Fatalf("%v\n%s", err, s)
+		}
+	}
+	defer db.ExecContext(context.Background(), "DROP TABLE xl_json PURGE") //nolint:errcheck
+	time.Sleep(15 * time.Second)                                           // ORA-01466 just after the CREATE
+
+	src := &Source{}
+	if err := src.Connect(ctx, adapters.ConnectionConfig{Type: "oracle", DSN: dsn}); err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	checks, err := src.LiveChecks(ctx, []string{"xl_json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	flagged := false
+	for _, c := range checks {
+		if c.Name == "column types LogMiner can decode" {
+			flagged = !c.OK
+			t.Logf("readiness: ok=%v %s", c.OK, c.Detail)
+		}
+	}
+
+	cs, err := NewChangeSource(ctx, adapters.ConnectionConfig{Type: "oracle", DSN: dsn}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	cs.poll = 200 * time.Millisecond
+	tables := []string{"xl_json"}
+	if err := cs.SetTables(tables); err != nil {
+		t.Fatal(err)
+	}
+	start, err := cs.Prepare(ctx, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan cdc.Change, 100)
+	errc := make(chan error, 1)
+	go func() { errc <- cs.Stream(ctx, start, out) }()
+	if _, err := db.ExecContext(ctx, `INSERT INTO xl_json VALUES (2, JSON('{"b":2}'))`); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case c := <-out:
+			if c.Op == cdc.OpSchema {
+				continue
+			}
+			// Decoded: this server's LogMiner streams JSON tables.
+			if flagged {
+				t.Fatalf("readiness fails xl_json, but the stream decoded %s", summary(c))
+			}
+			t.Logf("decoded: %s", summary(c))
+			return
+		case err := <-errc:
+			if !errors.Is(err, errUnsupported) || !strings.Contains(err.Error(), "xl_json") {
+				t.Fatalf("stream ended with %v, want errUnsupported naming xl_json", err)
+			}
+			if !flagged {
+				t.Errorf("the stream can't decode xl_json (%v), but readiness passed it", err)
+			}
+			t.Logf("stream: %v", err)
+			return
+		case <-ctx.Done():
+			t.Fatal("timed out: the change was neither sent nor reported")
+		}
+	}
+}

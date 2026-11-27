@@ -257,3 +257,11 @@ func TestForeignKeyTypes(t *testing.T) {
 		t.Error("nil fkTypes reported a type")
 	}
 }
+
+func TestUnstreamableType(t *testing.T) {
+	for dt, want := range map[string]bool{"JSON": true, "json": true, "CLOB": false, "BLOB": false, "VARCHAR2": false} {
+		if got := unstreamableType(dt); got != want {
+			t.Errorf("unstreamableType(%q) = %v, want %v", dt, got, want)
+		}
+	}
+}
