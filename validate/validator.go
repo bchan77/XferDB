@@ -535,7 +535,11 @@ func rowDiff(ctx context.Context, src, tgt adapters.SourceAdapter, srcSchema, tg
 			// Not one key matched although the target has rows: the keys are
 			// most likely stored in a form the lookup does not match, and
 			// every row would be reported wrongly as missing and extra.
-			unavailable("no source key was found in the target; its keys may be stored in a different form")
+			msg := "no source key was found in the target; its keys may be stored in a different form"
+			if len(d.sampleKeys) > 0 {
+				msg += fmt.Sprintf(" (source keys sample: %v)", d.sampleKeys)
+			}
+			unavailable(msg)
 			return
 		}
 	}

@@ -94,6 +94,9 @@ type differ struct {
 	missing, extra, mismatched int64
 	lossy                      int64 // rows that differ only by the plan's conversions
 	examples                   map[string][]state.ValidationDiff
+	// sampleKeys holds the first few source keys, for diagnostics when no
+	// lookup matches.
+	sampleKeys []string
 }
 
 func newDiffer(src, tgt adapters.SourceAdapter, table string, cols, key []column, batchSize, sample int) *differ {
@@ -376,6 +379,7 @@ func (d *differ) byLookup(ctx context.Context, lookup adapters.RowLookup, srcSch
 	var keys []uint64
 	keepKeys := d.sample == 0
 	var pending []map[string]interface{}
+	const maxSampleKeys = 3
 
 	flush := func() error {
 		if len(pending) == 0 {
@@ -411,6 +415,10 @@ func (d *differ) byLookup(ctx context.Context, lookup adapters.RowLookup, srcSch
 	err = scan(ctx, d.src, srcSchema, d.batchSize, isMongo, func(rec map[string]interface{}) {
 		if flushErr != nil {
 			return
+		}
+		// Collect sample keys for diagnostics.
+		if len(d.sampleKeys) < maxSampleKeys {
+			d.sampleKeys = append(d.sampleKeys, d.keyOf(rec, false))
 		}
 		if keepKeys {
 			if len(keys) >= maxKeySet {
@@ -467,8 +475,8 @@ func (d *differ) byLookup(ctx context.Context, lookup adapters.RowLookup, srcSch
 
 // lookupArg turns a source value into a query argument for the target. It is
 // the value the migration itself handed the target's driver, so it matches
-// however the target stored it; only []byte becomes text, as the targets do
-// for every non-binary column on write (no key column is binary).
+// however the target stored it; []byte becomes text, as the targets do for
+// every non-binary column on write (no key column is binary).
 func lookupArg(v interface{}) interface{} {
 	if b, ok := v.([]byte); ok {
 		return string(b)
