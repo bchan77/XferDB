@@ -67,7 +67,7 @@ function liveSourceType(type) {
 }
 
 function defaultPort(type) {
-  return { mysql: '3306', yugabyte: '5433', oracle: '1521' }[type] || '5432';
+  return { mysql: '3306', yugabyte: '5433', oracle: '1521', mongodb: '27017' }[type] || '5432';
 }
 
 function connTypeOptions(isTarget, selected) {
@@ -81,6 +81,137 @@ function shortTail(s) {
   return s.length > 16 ? '…' + s.slice(-16) : s;
 }
 
+// parseMongoURI extracts host, port, username, database from a MongoDB URI.
+// Returns an object with the parsed fields. For complex URIs (replica sets,
+// mongodb+srv), only partial parsing is possible.
+function parseMongoURI(uri) {
+  if (!uri) return {};
+  const result = {};
+  try {
+    // Handle mongodb+srv:// - can't extract port, mark as advanced
+    if (uri.toLowerCase().startsWith('mongodb+srv://')) {
+      result.isAdvanced = true;
+      result.dsn = uri;
+    }
+    // Handle mongodb://
+    const match = uri.match(/^mongodb:\/\/(?:([^:@]+)(?::([^@]*))?@)?([^/:,]+)(?::(\d+))?(?:,|\/|$)/i);
+    if (match) {
+      result.username = match[1] || '';
+      // Don't extract password for security
+      result.host = match[3] || '';
+      result.port = match[4] ? parseInt(match[4], 10) : 0;
+      // Check for multiple hosts (replica set)
+      if (uri.includes(',')) {
+        result.isAdvanced = true;
+        result.dsn = uri;
+      }
+    }
+    // Extract database from path
+    const dbMatch = uri.match(/\/([^/?]+)(?:\?|$)/);
+    if (dbMatch) {
+      result.database = dbMatch[1];
+    }
+    // Check for query params that indicate advanced config
+    if (uri.includes('replicaSet=') || uri.includes('authSource=')) {
+      result.isAdvanced = true;
+      result.dsn = uri;
+    }
+  } catch (e) {
+    // If parsing fails, treat as advanced
+    result.isAdvanced = true;
+    result.dsn = uri;
+  }
+  return result;
+}
+
+// buildMongoURI constructs a MongoDB URI from individual fields.
+function buildMongoURI(host, port, username, password, database, tls) {
+  if (!host) return '';
+  let uri = 'mongodb://';
+  if (username) {
+    uri += encodeURIComponent(username);
+    if (password) {
+      uri += ':' + encodeURIComponent(password);
+    }
+    uri += '@';
+  }
+  uri += host;
+  if (port && port !== 27017) {
+    uri += ':' + port;
+  }
+  if (database) {
+    uri += '/' + encodeURIComponent(database);
+  }
+  if (tls) {
+    uri += (database ? '?' : '/?') + 'tls=true';
+  }
+  return uri;
+}
+
+// mongoFieldsHTML: MongoDB source uses host/port/username/password like other DBs,
+// with a TLS toggle. For advanced setups (replica sets, SRV), users can enter
+// the full URI in the host field starting with "mongodb://" or "mongodb+srv://".
+function mongoFieldsHTML(prefix, cfg) {
+  // Parse existing DSN to populate fields
+  const parsed = parseMongoURI(cfg.dsn);
+  const hasPassword = !!cfg.dsn && cfg.dsn.includes('@');
+  const isAdvanced = parsed.isAdvanced;
+
+  // For advanced URIs, show the raw DSN field instead
+  if (isAdvanced && cfg.dsn) {
+    return `
+      <label>Connection URI</label>
+      <input type="text" id="${prefix}-dsn" placeholder="leave blank to keep current" value="">
+      <div class="hint">Advanced URI detected (replica set or SRV). Currently ends in "${esc(shortTail(cfg.dsn))}". Leave blank to keep it.</div>
+      <label>Database</label>
+      <div class="db-picker">
+        <span id="${prefix}-dbslot"><input type="text" id="${prefix}-database" value="${esc(cfg.database || parsed.database || '')}" placeholder="the URI's database"></span>
+        <button type="button" class="btn" id="${prefix}-loaddbs">Load databases</button>
+      </div>
+      <div id="${prefix}-dbstatus"></div>
+      <div class="hint">Leave empty to use the database the URI names; a database chosen here takes its place.</div>
+    `;
+  }
+
+  // Standard fields like PostgreSQL
+  const host = parsed.host || cfg.host || '';
+  const port = parsed.port || cfg.port || '';
+  const username = parsed.username || cfg.username || '';
+  const database = parsed.database || cfg.database || '';
+  const tls = cfg.dsn ? cfg.dsn.includes('tls=true') : false;
+
+  return `
+    <div class="field-row">
+      <div><label>Host</label><input type="text" id="${prefix}-host" value="${esc(host)}" placeholder="localhost"></div>
+      <div><label>Port</label><input type="number" id="${prefix}-port" value="${port || ''}" placeholder="27017"></div>
+    </div>
+    <div class="field-row">
+      <div><label>Username</label><input type="text" id="${prefix}-username" value="${esc(username)}"></div>
+      <div>
+        <label>Password</label>
+        <input type="password" id="${prefix}-password" placeholder="${hasPassword ? 'leave blank to keep current password' : ''}">
+      </div>
+    </div>
+    <div class="field-row">
+      <div>
+        <label>TLS</label>
+        <select id="${prefix}-sslmode">
+          <option value="" ${!tls ? 'selected' : ''}>off</option>
+          <option value="require" ${tls ? 'selected' : ''}>on</option>
+        </select>
+      </div>
+      <div></div>
+    </div>
+    <label>Database</label>
+    <div class="db-picker">
+      <span id="${prefix}-dbslot"><input type="text" id="${prefix}-database" value="${esc(database)}" placeholder="type a name, or load the list"></span>
+      <button type="button" class="btn" id="${prefix}-loaddbs">Load databases</button>
+    </div>
+    <div id="${prefix}-dbstatus"></div>
+    <div class="hint">For replica sets or Atlas (mongodb+srv), enter the full URI in the Host field.</div>
+  `;
+}
+
 function subFieldsHTML(prefix, type, cfg, isTarget) {
   cfg = cfg || {};
   if (type === 'sqlite') {
@@ -89,21 +220,7 @@ function subFieldsHTML(prefix, type, cfg, isTarget) {
       <input type="text" id="${prefix}-dsn" placeholder="/path/to/database.db" value="${esc(cfg.dsn || '')}">
     `;
   }
-  if (type === 'mongodb') {
-    const hasDSN = !!cfg.dsn;
-    return `
-      <label>Connection URI</label>
-      <input type="text" id="${prefix}-dsn" placeholder="${hasDSN ? 'leave blank to keep current connection string' : 'mongodb://user:pass@host:27017/dbname'}">
-      ${hasDSN ? `<div class="hint">Currently ends in "${esc(shortTail(cfg.dsn))}". Leave blank to keep it.</div>` : ''}
-      <label>Database</label>
-      <div class="db-picker">
-        <span id="${prefix}-dbslot"><input type="text" id="${prefix}-database" value="${esc(cfg.database || '')}" placeholder="the URI's database"></span>
-        <button type="button" class="btn" id="${prefix}-loaddbs">Load databases</button>
-      </div>
-      <div id="${prefix}-dbstatus"></div>
-      <div class="hint">Leave empty to use the database the URI names; a database chosen here takes its place.</div>
-    `;
-  }
+  if (type === 'mongodb') return mongoFieldsHTML(prefix, cfg);
   if (type === 'oracle') return oracleFieldsHTML(prefix, cfg);
   // Server and login first, then the database: once those are filled in,
   // "Load databases" lists the server's databases to pick from.
@@ -268,8 +385,8 @@ function wireDbPicker(container, prefix, readCfg, opts) {
 
   btn.addEventListener('click', async () => {
     const cfg = readCfg();
-    if (cfg.type === 'mongodb' ? !cfg.dsn && !opts.projectId : !cfg.host) {
-      status.innerHTML = errorBanner(cfg.type === 'mongodb' ? 'Enter the connection URI first.' : 'Enter the host first.');
+    if (cfg.type === 'mongodb' ? (!cfg.dsn && !cfg.host && !opts.projectId) : !cfg.host) {
+      status.innerHTML = errorBanner('Enter the host first.');
       return;
     }
     btn.disabled = true;
@@ -355,9 +472,30 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
       const el = container.querySelector('#' + id);
       return el ? el.value : '';
     };
-    if (t === 'sqlite' || t === 'mongodb') {
-      const database = t === 'mongodb' ? g(`${prefix}-database`).trim() : '';
-      return { type: t, dsn: g(`${prefix}-dsn`).trim(), host: '', port: 0, database, username: '', password: '', ssl_mode: '' };
+    if (t === 'sqlite') {
+      return { type: t, dsn: g(`${prefix}-dsn`).trim(), host: '', port: 0, database: '', username: '', password: '', ssl_mode: '' };
+    }
+    if (t === 'mongodb') {
+      // Check if using advanced URI mode (dsn field present) or standard fields
+      const dsnEl = container.querySelector(`#${prefix}-dsn`);
+      if (dsnEl) {
+        // Advanced mode - use raw DSN
+        const database = g(`${prefix}-database`).trim();
+        return { type: t, dsn: g(`${prefix}-dsn`).trim(), host: '', port: 0, database, username: '', password: '', ssl_mode: '' };
+      }
+      // Standard fields mode - build URI from host/port/username/password
+      const host = g(`${prefix}-host`).trim();
+      const port = parseInt(g(`${prefix}-port`), 10) || 0;
+      const username = g(`${prefix}-username`).trim();
+      const password = g(`${prefix}-password`);
+      const database = g(`${prefix}-database`).trim();
+      const tls = g(`${prefix}-sslmode`) === 'require';
+      // If host looks like a full URI, use it directly
+      if (host.toLowerCase().startsWith('mongodb://') || host.toLowerCase().startsWith('mongodb+srv://')) {
+        return { type: t, dsn: host, host: '', port: 0, database, username: '', password: '', ssl_mode: '' };
+      }
+      const dsn = buildMongoURI(host, port, username, password, database, tls);
+      return { type: t, dsn, host, port, database, username, password, ssl_mode: tls ? 'require' : '' };
     }
     return {
       type: t,
@@ -595,8 +733,18 @@ function connSummaryHTML(cfg) {
   if (cfg.type === 'sqlite') {
     rows.push(['File', cfg.dsn || cfg.database || '']);
   } else if (cfg.type === 'mongodb') {
-    rows.push(['Database', cfg.database || '(from URI)']);
-    rows.push(['Connection URI', redactMongoURI(cfg.dsn)]);
+    // Show individual fields if available, otherwise show URI
+    if (cfg.host) {
+      rows.push(['Host', cfg.host]);
+      if (cfg.port) rows.push(['Port', cfg.port]);
+      if (cfg.database) rows.push(['Database', cfg.database]);
+      if (cfg.username) rows.push(['Username', cfg.username]);
+      rows.push(['Password', cfg.password ? '•'.repeat(10) : '(none set)']);
+      if (cfg.ssl_mode === 'require') rows.push(['TLS', 'on']);
+    } else {
+      rows.push(['Database', cfg.database || '(from URI)']);
+      rows.push(['Connection URI', redactMongoURI(cfg.dsn)]);
+    }
   } else {
     if (cfg.host) rows.push(['Host', cfg.host]);
     if (cfg.port) rows.push(['Port', cfg.port]);
