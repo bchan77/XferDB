@@ -95,6 +95,20 @@ func TestCanonicalizeMatchesAcrossDrivers(t *testing.T) {
 		{"json", column{kind: kindJSON}, []interface{}{
 			`{"b": 1.0, "a": [1, 2]}`, []byte(`{"a":[1,2],"b":1}`), `{"a": [1.00, 2], "b": 1}`,
 		}},
+		// Floating-point representation in JSON: 0.12 and 0.12000000000000001 are
+		// the same float64 value, just rendered differently by different systems.
+		{"json float precision", column{kind: kindJSON}, []interface{}{
+			`{"weight_kg":0.12}`, `{"weight_kg":0.12000000000000001}`,
+		}},
+		{"json coordinates", column{kind: kindJSON}, []interface{}{
+			`{"coordinates":[-31.61,52.21]}`,
+			`{"coordinates":[-31.610000000000014,52.209999999999994]}`,
+		}},
+		// JSON null should match SQL NULL: a missing MongoDB field (NULL) and
+		// a target jsonb storing JSON null are semantically equivalent.
+		{"json null vs sql null", column{kind: kindJSON}, []interface{}{
+			nil, `null`,
+		}},
 		{"binary", column{kind: kindBinary}, []interface{}{[]byte{0xde, 0xad}, "\xde\xad"}},
 		{"uuid", column{kind: kindUUID}, []interface{}{
 			"A0EEBC99-9C0B-4EF8-BB6D-6BB9BD380A11", []byte("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),

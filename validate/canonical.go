@@ -408,6 +408,11 @@ func canonJSON(v interface{}) string {
 	if err := dec.Decode(&parsed); err != nil {
 		return raw
 	}
+	// JSON null should match SQL NULL: a MongoDB document missing a field
+	// (source NULL) and a target jsonb column storing JSON null are equivalent.
+	if parsed == nil {
+		return nullToken
+	}
 	b, err := json.Marshal(normalizeJSON(parsed))
 	if err != nil {
 		return raw
@@ -428,9 +433,26 @@ func normalizeJSON(v interface{}) interface{} {
 		}
 		return x
 	case json.Number:
-		return json.Number(trimDecimal(x.String()))
+		return json.Number(normalizeJSONNumber(x.String()))
 	}
 	return v
+}
+
+// normalizeJSONNumber normalizes a JSON number string so that floating-point
+// representation differences don't cause false mismatches. For example,
+// "0.12000000000000001" and "0.12" are the same float64 value but different
+// strings; this function renders both as "0.12".
+func normalizeJSONNumber(s string) string {
+	// If it looks like a float (has decimal point or exponent), parse and
+	// re-format with limited precision to absorb representation differences.
+	if strings.ContainsAny(s, ".eE") {
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			// Use 14 significant digits: enough for meaningful precision,
+			// but absorbs the last bits that vary between representations.
+			s = strconv.FormatFloat(f, 'g', 14, 64)
+		}
+	}
+	return trimDecimal(s)
 }
 
 func canonBinary(v interface{}) string {

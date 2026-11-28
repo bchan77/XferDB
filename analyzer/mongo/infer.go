@@ -102,14 +102,10 @@ func InferSchema(sample *CollectionSample, projectID string) (*InferredSchema, e
 }
 
 func inferField(ff FieldFrequency, projectID, collection string, seen map[string]bool) InferredField {
-	nullable := ff.NullCount > 0 || ff.AbsentCount > 0
-
-	// Nested fields (containing a dot) are always nullable in MongoDB since
-	// documents are schemaless and nested paths can be absent even if the
-	// sample showed 100% coverage.
-	if strings.Contains(ff.FieldName, ".") {
-		nullable = true
-	}
+	// MongoDB is schemaless: any non-_id field could be absent in documents
+	// outside the sample, so all fields default to nullable. Users can override
+	// to NOT NULL if they know their data guarantees the field is always present.
+	nullable := true
 
 	// _id is always primary key, never nullable.
 	if ff.FieldName == "_id" {

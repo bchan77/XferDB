@@ -2215,12 +2215,20 @@ async function renderTableDetail(id, tableName) {
     if (active) { locked = true; lockedStatus = active.status; }
   } catch (err) { /* a failed migrations lookup shouldn't block viewing the table */ }
 
+  // Fetch validation status for this table
+  let validationStatus = null;
+  try {
+    const status = await api.getValidationStatus(id);
+    validationStatus = (status.tables || []).find((t) => t.table_name === tableName);
+  } catch (err) { /* validation status is optional */ }
+
   app.innerHTML = `
     <div class="breadcrumb">
       <a href="#/">Projects</a> / <a href="#/projects/${encodeURIComponent(id)}">${esc(project.name)}</a> / ${esc(tableName)}
     </div>
     <div class="page-header"><h1 class="mono">${esc(tableName)}</h1></div>
     ${locked ? `<div class="banner info">A migration is currently ${esc(lockedStatus)} for this project — schema editing is disabled until it finishes.</div>` : ''}
+    ${validationStatusBanner(validationStatus)}
     <div id="detailArea"></div>
   `;
   const area = document.getElementById('detailArea');
@@ -2229,6 +2237,34 @@ async function renderTableDetail(id, tableName) {
   } else {
     await renderRelationalSplit(area, id, tableName, locked, project.target_config.type);
   }
+}
+
+// validationStatusBanner renders a banner showing validation details for a table.
+function validationStatusBanner(status) {
+  if (!status) return '';
+  if (status.result === 'pass') {
+    let msg = `Validation passed (${esc(status.level_run || 'L2')}): source and target match.`;
+    if (status.source_rows != null) msg += ` (${fmtInt(status.source_rows)} rows)`;
+    return `<div class="banner ok"><span>${msg}</span></div>`;
+  }
+  if (status.result === 'expected_lossy') {
+    return `<div class="banner warn"><span>Validation passed with expected lossy conversions: ${esc(status.detail || "Matches once the plan's type overrides are applied.")}</span></div>`;
+  }
+  if (status.stale) {
+    return `<div class="banner warn"><span>Validation stale: this table was migrated again since it was last validated.</span></div>`;
+  }
+  // Failed validation - show details
+  let html = `<div class="banner error"><span><strong>Validation failed</strong>`;
+  if (status.level_run) html += ` (${esc(status.level_run)})`;
+  // Show row counts if available and they differ
+  if (status.source_rows != null && status.target_rows != null && status.source_rows !== status.target_rows) {
+    html += `: source has ${fmtInt(status.source_rows)} rows, target has ${fmtInt(status.target_rows)}`;
+  } else if (status.detail) {
+    html += `: ${esc(status.detail)}`;
+  }
+  if (status.level_note) html += `<br><em>${esc(status.level_note)}</em>`;
+  html += `</span></div>`;
+  return html;
 }
 
 // ---------------------------------------------------------------------------

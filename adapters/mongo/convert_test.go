@@ -369,6 +369,42 @@ func TestConvertBinary_UUIDColumnRejectsNonUUID(t *testing.T) {
 	}
 }
 
+// ── DateTime to text columns (#231) ──────────────────────────────────────────
+
+// TestConvertDateTime_TextColumn verifies that bson.DateTime is formatted as an
+// RFC3339 string when stored in a text column, ensuring consistent storage across
+// all target database drivers.
+func TestConvertDateTime_TextColumn(t *testing.T) {
+	dt := bson.DateTime(time.Date(2025, 3, 10, 0, 0, 0, 0, time.UTC).UnixMilli())
+
+	// Text column: returns RFC3339 string.
+	got, err := convertScalar(dt, "text")
+	if err != nil {
+		t.Fatalf("convertScalar(DateTime, text): %v", err)
+	}
+	s, ok := got.(string)
+	if !ok {
+		t.Fatalf("got %T, want string", got)
+	}
+	want := "2025-03-10T00:00:00Z"
+	if s != want {
+		t.Errorf("text column: got %q, want %q", s, want)
+	}
+
+	// Timestamp column: returns time.Time (driver handles formatting).
+	got2, err := convertScalar(dt, "timestamp")
+	if err != nil {
+		t.Fatalf("convertScalar(DateTime, timestamp): %v", err)
+	}
+	tm, ok := got2.(time.Time)
+	if !ok {
+		t.Fatalf("timestamp column: got %T, want time.Time", got2)
+	}
+	if !tm.Equal(time.Date(2025, 3, 10, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("timestamp column: got %v, want 2025-03-10 00:00:00 UTC", tm)
+	}
+}
+
 // The ids_uuid case from XferDB-jenkins: Binary _id overridden to uuid.
 func TestConvertDocument_BinaryUUIDPrimaryKey(t *testing.T) {
 	uuidBytes := []byte("0123456789abcdef")
