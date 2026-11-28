@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"sort"
 	"strings"
+	"time"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"gitea.homelab.local/nextdevops/XferDB/state"
@@ -476,10 +477,16 @@ func (d *differ) byLookup(ctx context.Context, lookup adapters.RowLookup, srcSch
 // lookupArg turns a source value into a query argument for the target. It is
 // the value the migration itself handed the target's driver, so it matches
 // however the target stored it; []byte becomes text, as the targets do for
-// every non-binary column on write (no key column is binary).
+// every non-binary column on write (no key column is binary), and time.Time
+// is formatted as RFC3339Nano to match the canonical form used for comparison.
 func lookupArg(v interface{}) interface{} {
 	if b, ok := v.([]byte); ok {
 		return string(b)
+	}
+	if t, ok := v.(time.Time); ok {
+		// Format timestamps as RFC3339Nano, matching asString's format.
+		// This ensures lookups match how canonicalize renders the keys.
+		return t.UTC().Format(time.RFC3339Nano)
 	}
 	return v
 }

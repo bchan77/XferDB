@@ -124,6 +124,12 @@ func convertScalar(v interface{}, pgType string) (interface{}, error) {
 	case bson.ObjectID:
 		return val.Hex(), nil
 	case bson.DateTime:
+		// For text columns, format as RFC3339 to ensure consistent storage
+		// across all target drivers. Without this, each driver formats
+		// time.Time differently, causing validation mismatches.
+		if strings.ToLower(pgType) == "text" {
+			return val.Time().UTC().Format(time.RFC3339Nano), nil
+		}
 		return val.Time(), nil
 	case bson.Decimal128:
 		// lib/pq accepts a string for a numeric column.
