@@ -518,6 +518,8 @@ there. Set *Schema* to migrate only that one schema. postgres→postgres native 
 (`pg_dump`) is used only when both sides' default schema match; otherwise schema is created by
 introspection, which can't recreate custom enum types.
 
+A table whose name contains a dot can't be migrated, nor can a table in a schema whose name contains one, unless that schema is the *Schema* setting. Preflight and the migration fail, naming those tables, because `orders.2024` would mean table `2024` in schema `orders`. Rename them first.
+
 ---
 
 ## Oracle

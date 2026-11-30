@@ -79,7 +79,7 @@ func (t *Target) Ping(ctx context.Context) error {
 }
 
 func (t *Target) ListTables(ctx context.Context) ([]adapters.TableSchema, error) {
-	names, err := listTables(ctx, t.db, t.config.Schema == "")
+	names, _, err := listTables(ctx, t.db, t.config.Schema == "")
 	if err != nil {
 		return nil, err
 	}
@@ -570,9 +570,9 @@ func (t *Target) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	}
 
 	// Count tables
-	tables, err := listTables(ctx, t.db, t.config.Schema == "")
+	tables, dotted, err := listTables(ctx, t.db, t.config.Schema == "")
 	if err == nil {
-		info.Tables = len(tables)
+		info.Tables = len(tables) + len(dotted)
 	}
 
 	// Get database size

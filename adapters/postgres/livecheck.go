@@ -288,7 +288,8 @@ func (s *Source) tableChecks(ctx context.Context, tables []string, yb, superuser
 		}
 		done := make(chan listed, 1)
 		go func() {
-			t, err := listTables(lctx, s.db, s.config.Schema == "")
+			// A dotted name fails preflight (CheckPermissions) already.
+			t, _, err := listTables(lctx, s.db, s.config.Schema == "")
 			done <- listed{t, err}
 		}()
 		var err error

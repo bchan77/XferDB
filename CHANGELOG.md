@@ -14,6 +14,12 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A PostgreSQL table whose name contains a dot no longer migrates the wrong table.** XferDB
+  names a table outside the connection's schema `schema.table`, so `public."orders.2024"` was
+  read as table `2024` in schema `orders`. The migration failed outright, or, when such a table
+  existed, copied it instead and passed validation. Preflight and the migration now refuse
+  tables (and schemas, other than the connection's own) whose names contain a dot, naming
+  them, so they can be renamed. This applies to YugabyteDB sources too (#177).
 - **Oracle live migrations no longer lose changes to tables LogMiner can't decode.** On 23ai,
   LogMiner reports every change to a table with a native `JSON` column as *UNSUPPORTED*, and the
   stream skipped those rows: it looked healthy, but nothing was applied for those tables. Such a
