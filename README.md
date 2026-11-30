@@ -49,6 +49,7 @@ automated yet.
 ## Features
 
 - **3-phase migration** — schema creation, bulk data transfer (upsert), then indexes and constraints
+- **Migration summary** — after every run, the source and target are compared object by object (schemas, tables, views, materialized views, keys, indexes, constraints, triggers, sequences, functions, procedures, packages, types, extensions, events, synonyms), listing what the target lacks, including the views, functions and triggers XferDB doesn't copy and you'll need to recreate
 - **Native schema transfer** — postgres→postgres migrations use `pg_dump`/`psql` to preserve extensions, custom types, vector indexes (`ivfflat`, `hnsw`), and exact index definitions
 - **Post-schema progress** — shows each index and constraint as it builds so the display never appears hung
 - **Parallel table migration** — migrate N tables concurrently with `--table-workers`
@@ -420,9 +421,32 @@ xferdb validate --level L3 [--sample 10]     # list differing rows of failing ta
 xferdb validate --tables orders,customers
 ```
 
+### Summary command
+
+What a migration did, and what the target still lacks. `xferdb migrate` prints it when a run
+ends; `xferdb summary` shows it again:
+
+```bash
+xferdb summary                               # the current project's latest migration
+xferdb summary --names                       # every object name, not just the first few missing
+xferdb summary --migration <id> --refresh    # compare the source and target again now
+xferdb summary --json
+```
+
+It shows the tables, rows, duration, the indexes and constraints created after the copy and
+the latest validation, then one row per kind of object: how many the source and the target
+have, and which of the source's are missing on the target. Objects are matched by name,
+ignoring case; an index, key, constraint or trigger is named `table.object`, a primary key by
+its table. XferDB copies tables, keys, indexes and constraints (and a postgres→postgres
+`pg_dump` copy brings views, functions, types and extensions too). Anything else the target
+lacks is marked "not copied by XferDB" so you know to recreate it. A kind the target's
+database doesn't have at all (sequences or schemas on MySQL) says so instead of counting as
+missing. Objects of tables the migration didn't select are counted apart. The comparison is
+taken when the run ends (and after a live migration's cutover); `--refresh` takes it again.
+
 ### Support bundle
 
-Generate a diagnostic archive for troubleshooting. Start with `timeline.json`: one time-ordered list of what happened — migrations and tables starting and ending (with each failed table's error), indexes and constraints created after the copy, schema type overrides being saved, progress phase changes, validations, and the server's warnings and errors. Alongside it: `logs.jsonl` (the server's recent log lines for this project, kept in memory, so no `--log-file` is needed; lines from before the last restart are only in a log file), migration history with the settings each run used, progress samples, validation results, the schema plan, checkpoints, project config, source/target database metadata, preflight results and table schemas. `README.txt` in the archive lists every file. Passwords and API keys are automatically redacted.
+Generate a diagnostic archive for troubleshooting. Start with `timeline.json`: one time-ordered list of what happened — migrations and tables starting and ending (with each failed table's error), indexes and constraints created after the copy, schema type overrides being saved, progress phase changes, validations, and the server's warnings and errors. Alongside it: `logs.jsonl` (the server's recent log lines for this project, kept in memory, so no `--log-file` is needed; lines from before the last restart are only in a log file), migration history with the settings each run used, progress samples, validation results, each migration's summary (`summaries.json`: the source and target compared object by object), the schema plan, checkpoints, project config, source/target database metadata, preflight results and table schemas. `README.txt` in the archive lists every file. Passwords and API keys are automatically redacted.
 
 ```bash
 xferdb support-bundle [project-name]
@@ -726,6 +750,8 @@ DELETE /api/v1/migrations/:id               # cancel + delete record
 GET    /api/v1/migrations/:id/stats
 GET    /api/v1/migrations/:id/stats/history # recorded snapshots (every 5s during migration)
 GET    /api/v1/migrations/:id/schema-steps  # indexes/constraints created after the copy, with timings
+GET    /api/v1/migrations/:id/summary       # tables, rows, steps, validation, and source vs target object by object
+POST   /api/v1/migrations/:id/summary       # compare the source and target again, then answer as GET
 
 # Validations
 POST   /api/v1/migrations/:id/validations   # body: {"level":"L3","sample":10,"tables":["orders"]} (all optional)
@@ -771,7 +797,10 @@ xferdb-web --addr :3000 --api-addr http://localhost:8080
   target database can be created with *Create database*
 - **Migration progress** (`#/migrations/:id`) — full live progress page with real-time stats,
   per-table breakdown, resource usage, pause/resume/cancel controls, stats history, and the
-  validation results card (*Validate now*, per-table progress, *View rows* for L3 diffs)
+  validation results card (*Validate now*, per-table progress, *View rows* for L3 diffs).
+  Once the run ends, a *Summary* card at the top shows its tables, rows, duration and
+  validation, and the source and target compared object by object (click a kind for its
+  names; *Compare again* takes the comparison anew)
 
 ### Migration options (Web UI)
 

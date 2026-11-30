@@ -79,6 +79,8 @@ export const api = {
   getStats: (id) => req('GET', `/api/v1/migrations/${encodeURIComponent(id)}/stats`),
   getStatsHistory: (id) => req('GET', `/api/v1/migrations/${encodeURIComponent(id)}/stats/history`),
   getSchemaSteps: (id) => req('GET', `/api/v1/migrations/${encodeURIComponent(id)}/schema-steps`),
+  getSummary: (id) => req('GET', `/api/v1/migrations/${encodeURIComponent(id)}/summary`),
+  refreshSummary: (id) => req('POST', `/api/v1/migrations/${encodeURIComponent(id)}/summary`),
 
   startValidation: (migId, body) =>
     req('POST', `/api/v1/migrations/${encodeURIComponent(migId)}/validations`, body || {}),

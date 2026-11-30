@@ -170,13 +170,17 @@ tables that did complete are still validated.`,
 				// validated; show how they came out.
 				showPerTableAfterFailure(migrationID)
 			}
+			printSummaryAfterRun(migrationID)
 			return err
 		}
 		if effectiveValidation == validate.ModeOff {
 			fmt.Println("Validation skipped (validation: off).")
+			printSummaryAfterRun(migrationID)
 			return nil
 		}
-		return awaitAutoValidation(migrationID)
+		verr := awaitAutoValidation(migrationID)
+		printSummaryAfterRun(migrationID)
+		return verr
 	},
 }
 

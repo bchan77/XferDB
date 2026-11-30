@@ -59,6 +59,7 @@ func (h *ProjectsHandler) SupportBundle(w http.ResponseWriter, r *http.Request) 
 	h.writeProjectInfo(tw, p)
 	if err == nil {
 		writeMigrations(tw, migs)
+		h.writeSummaries(ctx, tw, migs)
 	}
 	writeStats(tw, migs)
 	writeValidations(tw, migs)

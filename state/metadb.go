@@ -199,6 +199,12 @@ func (m *MetaDB) migrate() error {
 			target_row    TEXT NOT NULL DEFAULT '',
 			PRIMARY KEY (validation_id, table_name, seq)
 		);
+
+		CREATE TABLE IF NOT EXISTS migration_summaries (
+			migration_id TEXT PRIMARY KEY REFERENCES migrations(id) ON DELETE CASCADE,
+			inventories  TEXT NOT NULL,
+			captured_at  DATETIME NOT NULL
+		);
 	`)
 	if err != nil {
 		return err

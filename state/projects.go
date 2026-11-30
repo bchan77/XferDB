@@ -171,6 +171,11 @@ func (m *MetaDB) DeleteProject(ctx context.Context, id string) error {
 		    (SELECT id FROM migrations WHERE project_id = ?)`, id); err != nil {
 		return fmt.Errorf("delete validations: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM migration_summaries WHERE migration_id IN
+		    (SELECT id FROM migrations WHERE project_id = ?)`, id); err != nil {
+		return fmt.Errorf("delete migration_summaries: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM migrations WHERE project_id = ?`, id); err != nil {
 		return fmt.Errorf("delete migrations: %w", err)
 	}

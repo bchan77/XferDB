@@ -49,6 +49,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/migrations/{id}/stats", mh.GetStats)
 	mux.HandleFunc("GET /api/v1/migrations/{id}/stats/history", mh.GetStatsHistory)
 	mux.HandleFunc("GET /api/v1/migrations/{id}/schema-steps", mh.GetSchemaSteps)
+	mux.HandleFunc("GET /api/v1/migrations/{id}/summary", mh.GetSummary)
+	mux.HandleFunc("POST /api/v1/migrations/{id}/summary", mh.RefreshSummary)
 
 	// Validations: compare a migration's source and target after the fact.
 	vh := s.validations
