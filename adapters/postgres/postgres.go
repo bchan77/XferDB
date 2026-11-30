@@ -94,6 +94,11 @@ func quote(s string) string {
 // always has been, so existing projects, checkpoints and plans keep their
 // names; a table in any other schema is named "schema.table". splitName and
 // qualify turn such a name back into its parts and into SQL.
+//
+// That naming can't carry a dot inside a table or schema name: "orders.2024"
+// in the own schema reads as table 2024 in schema orders (#177), so a source
+// refuses such tables (listTables' dotted, DottedNamesError) rather than
+// copying the wrong one.
 
 // splitName splits "schema.table" at the first dot; a bare name returns an
 // empty schema, meaning the connection's own.
@@ -122,7 +127,10 @@ func schemaExpr(n int) string {
 
 // listTables returns the base tables of the connection's own schema, or with
 // all set, of every schema except the system ones, named as described above.
-func listTables(ctx context.Context, db *sql.DB, all bool) ([]string, error) {
+// Tables the naming can't express (a dot in the table's name, or in the
+// schema of a table named "schema.table") are left out of names and returned
+// in dotted instead, quoted as SQL identifiers.
+func listTables(ctx context.Context, db *sql.DB, all bool) (names, dotted []string, err error) {
 	filter := "table_schema = current_schema()"
 	if all {
 		// xferdb_cdc holds a live migration's applied positions
@@ -133,25 +141,43 @@ func listTables(ctx context.Context, db *sql.DB, all bool) ([]string, error) {
 	// A live migration's heartbeats on a YugabyteDB source (yugabyte_cdc.go).
 	filter += ` AND NOT (table_schema = current_schema() AND table_name = '` + heartbeatTable + `')`
 	rows, err := db.QueryContext(ctx, `
-		SELECT CASE WHEN table_schema = current_schema() THEN table_name
-		            ELSE table_schema || '.' || table_name END
+		SELECT table_schema, table_name, table_schema = current_schema()
 		FROM information_schema.tables
 		WHERE table_type = 'BASE TABLE' AND `+filter+`
 		ORDER BY table_schema <> current_schema(), table_schema, table_name`)
 	if err != nil {
-		return nil, fmt.Errorf("postgres list tables: %w", err)
+		return nil, nil, fmt.Errorf("postgres list tables: %w", err)
 	}
 	defer rows.Close()
 
-	var names []string
 	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
+		var schema, table string
+		var own bool
+		if err := rows.Scan(&schema, &table, &own); err != nil {
+			return nil, nil, err
 		}
-		names = append(names, name)
+		switch {
+		case strings.Contains(table, ".") || (!own && strings.Contains(schema, ".")):
+			dotted = append(dotted, quote(schema)+"."+quote(table))
+		case own:
+			names = append(names, table)
+		default:
+			names = append(names, schema+"."+table)
+		}
 	}
-	return names, rows.Err()
+	return names, dotted, rows.Err()
+}
+
+// DottedNamesError is a source's refusal of tables whose names contain a dot
+// (#177): XferDB names a table "schema.table", so it would read such a table
+// as another one, or as one in another schema.
+type DottedNamesError struct {
+	Tables []string // quoted, schema-qualified
+}
+
+func (e *DottedNamesError) Error() string {
+	return fmt.Sprintf("XferDB can't migrate a table whose name, or whose schema's name, contains a dot; rename %s, or set the connection's schema to one without such tables",
+		strings.Join(e.Tables, ", "))
 }
 
 // schemasOf returns the distinct schemas of table names from listTables, a

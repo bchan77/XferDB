@@ -47,9 +47,12 @@ func (s *Source) Ping(ctx context.Context) error {
 }
 
 func (s *Source) ListTables(ctx context.Context) ([]adapters.TableSchema, error) {
-	names, err := listTables(ctx, s.db, s.config.Schema == "")
+	names, dotted, err := listTables(ctx, s.db, s.config.Schema == "")
 	if err != nil {
 		return nil, err
+	}
+	if len(dotted) > 0 {
+		return nil, &DottedNamesError{Tables: dotted}
 	}
 	tables := make([]adapters.TableSchema, 0, len(names))
 	for _, name := range names {
@@ -215,6 +218,12 @@ func (s *Source) CheckPermissions(ctx context.Context) (*adapters.PermissionChec
 	}
 	check.CanRead = true
 
+	// A table XferDB would mistake for another (#177) fails preflight, as
+	// it fails the migration.
+	if _, dotted, err := listTables(ctx, s.db, s.config.Schema == ""); err == nil && len(dotted) > 0 {
+		check.Errors = append(check.Errors, (&DottedNamesError{Tables: dotted}).Error())
+	}
+
 	// Probe: create table (use a temp table so we leave no permanent objects)
 	_, err := s.db.ExecContext(ctx, `CREATE TEMP TABLE IF NOT EXISTS _xferdb_probe (id SERIAL PRIMARY KEY)`)
 	if err != nil {
@@ -273,9 +282,9 @@ func (s *Source) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	}
 
 	// Count tables
-	tables, err := listTables(ctx, s.db, s.config.Schema == "")
+	tables, dotted, err := listTables(ctx, s.db, s.config.Schema == "")
 	if err == nil {
-		info.Tables = len(tables)
+		info.Tables = len(tables) + len(dotted)
 	}
 	if err == nil && s.config.Schema == "" {
 		info.Schemas = schemasOf(tables, schema.String)
