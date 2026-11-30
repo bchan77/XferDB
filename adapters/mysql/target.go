@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"io"
 	"strings"
@@ -258,12 +259,57 @@ func (t *Target) CreateConstraints(ctx context.Context, table string, fks []adap
 }
 
 func (t *Target) DropTable(ctx context.Context, table string) error {
-	_, err := t.db.ExecContext(ctx, fmt.Sprintf(`DROP TABLE IF EXISTS %s`, quote(table)))
-	return err
+	return t.withoutFKChecks(ctx, fmt.Sprintf(`DROP TABLE IF EXISTS %s`, quote(table)))
+}
+
+// DropForeignKeys implements adapters.ForeignKeyDropper. MySQL has no
+// DROP FOREIGN KEY IF EXISTS, so each name is looked up first.
+func (t *Target) DropForeignKeys(ctx context.Context, table string, names []string) error {
+	for _, name := range names {
+		var n int
+		if err := t.db.QueryRowContext(ctx, `
+			SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS
+			WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND CONSTRAINT_NAME = ?
+			  AND CONSTRAINT_TYPE = 'FOREIGN KEY'`, table, name).Scan(&n); err != nil {
+			return fmt.Errorf("look up foreign key %s.%s: %w", table, name, err)
+		}
+		if n == 0 {
+			continue
+		}
+		if _, err := t.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE %s DROP FOREIGN KEY %s`,
+			quote(table), quote(name))); err != nil {
+			return fmt.Errorf("drop foreign key %s.%s: %w", table, name, err)
+		}
+	}
+	return nil
 }
 
 func (t *Target) TruncateTable(ctx context.Context, table string) error {
-	_, err := t.db.ExecContext(ctx, fmt.Sprintf(`TRUNCATE TABLE %s`, quote(table)))
+	return t.withoutFKChecks(ctx, fmt.Sprintf(`TRUNCATE TABLE %s`, quote(table)))
+}
+
+// withoutFKChecks runs stmt with foreign key checks off. MySQL refuses to
+// drop (3730) or truncate (1701) a table another table's foreign key
+// references (#192), which every rerun with recreate schema or truncate
+// hits, while PostgreSQL drops with CASCADE. The tables are emptied or
+// dropped together and the constraints recreated after the copy
+// (CreateConstraints), so nothing is left pointing at missing rows.
+// foreign_key_checks is a session variable: stmt runs on a connection of
+// its own, which is set back before it returns to the pool, or discarded.
+func (t *Target) withoutFKChecks(ctx context.Context, stmt string) error {
+	conn, err := t.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `SET SESSION foreign_key_checks = 0`); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, stmt)
+	if _, rerr := conn.ExecContext(context.WithoutCancel(ctx), `SET SESSION foreign_key_checks = 1`); rerr != nil {
+		// Never hand the pool a connection that skips the checks.
+		conn.Raw(func(any) error { return driver.ErrBadConn }) //nolint:errcheck
+	}
 	return err
 }
 
