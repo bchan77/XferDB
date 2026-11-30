@@ -447,7 +447,7 @@ xferdb list
 | Mode | Command | Behaviour |
 |------|---------|-----------|
 | Delta sync (default) | `xferdb migrate` | Upsert — new rows inserted, changed rows updated, nothing deleted. Safe to re-run. |
-| Truncate reload | `xferdb migrate --truncate` | Wipes target table data first, then loads fresh. Schema is kept. |
+| Truncate reload | `xferdb migrate --truncate` | Wipes target table data first, then loads fresh. Schema is kept, except foreign keys between the migrated tables: they are dropped before the wipe and recreated after the copy, so tables can load in any order. |
 | Recreate schema | `xferdb migrate --recreate-schema` | Drops and recreates target tables, then loads. Use when source schema has changed. |
 | Bulk copy | `xferdb migrate --bulk-copy` | Uses each target's fast bulk-load path (postgres: `COPY`, mysql: `LOAD DATA LOCAL INFILE`, sqlite: batched inserts) for maximum write throughput. Combine with `--truncate` or `--recreate-schema`. |
 | Selective tables | `xferdb migrate --tables t1,t2` | Only migrate the named tables; all others are skipped. Supports `schema.table` notation. |

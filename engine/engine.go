@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -176,6 +177,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 	}
 	e.emit(ProgressEvent{Kind: EventMigrationStart, TableNames: tableNames, TableCounts: tableCounts, TableSchemas: tables, Timestamp: time.Now()})
+	// Workers take tables largest first, so the biggest doesn't start last
+	// and run alone while the others sit idle (#203).
+	queue := largestFirst(tables, tableCounts)
 
 	dataOnly := cfg.DataOnly
 	schemaOnly := cfg.SchemaOnly
@@ -285,6 +289,15 @@ func (e *Engine) Run(ctx context.Context) error {
 		// recreated so they're already empty. With introspection-based recreate,
 		// DropTable+CreateTable also leaves tables empty. Either way, skip truncate.
 		if cfg.Truncate && !cfg.RecreateSchema {
+			// Foreign keys between the tables would refuse rows copied
+			// child first, and PostgreSQL a TRUNCATE of a referenced
+			// table: drop them first, recreated after the copy (#192). A
+			// resumed run dropped them already.
+			if e.truncateDropsFKs(dataOnly) && !resuming {
+				if err := e.dropForeignKeys(ctx, tables); err != nil {
+					return e.fail(ctx, err)
+				}
+			}
 			for _, schema := range tables {
 				// A table a resumed run already wrote to keeps its rows: its
 				// checkpoints count them.
@@ -312,8 +325,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 
 		// Feed pending tables into a work channel; workers drain it concurrently.
-		work := make(chan adapters.TableSchema, len(tables))
-		for _, schema := range tables {
+		work := make(chan adapters.TableSchema, len(queue))
+		for _, schema := range queue {
 			if !doneSet[schema.Name] {
 				work <- schema
 			}
@@ -407,16 +420,27 @@ func (e *Engine) Run(ctx context.Context) error {
 		// A live migration creates only what replay can't break now; the
 		// rest follows at catch-up and cutover (DeferredSchema).
 		var keep func(ddlBlock) bool
-		post := tables
+		post := queue
 		if e.live != nil {
 			keep = func(b ddlBlock) bool { return stageOfBlock(b) == StageSnapshot }
-			post = stageSchema(tables, StageSnapshot)
+			post = stageSchema(queue, StageSnapshot)
 		}
 		if nativeSchema {
 			if _, err := e.pgDumpPostData(ctx, e.project.SourceConfig, e.project.TargetConfig, keep); err != nil {
 				return e.fail(ctx, fmt.Errorf("pg_dump post-data: %w", err))
 			}
 		} else if err := e.createPostSchema(ctx, post, postWorkers); err != nil {
+			return e.fail(ctx, err)
+		}
+	} else if !schemaOnly && cfg.Truncate && !cfg.RecreateSchema && e.truncateDropsFKs(dataOnly) {
+		// The foreign keys dropped before the truncate; indexes and
+		// checks stayed.
+		e.emit(ProgressEvent{Kind: EventPostSchemaPhase, Timestamp: time.Now()})
+		workers := cfg.TableWorkers
+		if workers < 1 {
+			workers = 1
+		}
+		if err := e.createPostSchema(ctx, foreignKeysOnly(queue), workers); err != nil {
 			return e.fail(ctx, err)
 		}
 	}
@@ -454,6 +478,63 @@ func (e *Engine) Run(ctx context.Context) error {
 
 // createPostSchema creates tables' indexes, then their foreign keys and
 // check constraints (postschema.go).
+// truncateDropsFKs reports whether a truncate-mode run drops the foreign
+// keys between its tables before the copy and recreates them after: when
+// the target enforces them, and the run may change the schema (data-only
+// leaves it as the user made it) and isn't live (whose foreign keys wait
+// for the cutover).
+func (e *Engine) truncateDropsFKs(dataOnly bool) bool {
+	_, ok := e.target.(adapters.ForeignKeyDropper)
+	return ok && !dataOnly && e.live == nil
+}
+
+// dropForeignKeys drops the source's foreign keys on tables from the
+// target, all of them before any table is truncated.
+func (e *Engine) dropForeignKeys(ctx context.Context, tables []adapters.TableSchema) error {
+	d := e.target.(adapters.ForeignKeyDropper)
+	for _, t := range tables {
+		if len(t.ForeignKeys) == 0 {
+			continue
+		}
+		names := make([]string, len(t.ForeignKeys))
+		for i, fk := range t.ForeignKeys {
+			names[i] = fk.Name
+		}
+		if err := d.DropForeignKeys(ctx, t.Name, names); err != nil {
+			return fmt.Errorf("drop foreign keys of %s before truncating: %w", t.Name, err)
+		}
+	}
+	return nil
+}
+
+// foreignKeysOnly returns tables with their indexes and checks left out.
+func foreignKeysOnly(tables []adapters.TableSchema) []adapters.TableSchema {
+	out := make([]adapters.TableSchema, 0, len(tables))
+	for _, t := range tables {
+		if len(t.ForeignKeys) > 0 {
+			out = append(out, adapters.TableSchema{Name: t.Name, ForeignKeys: t.ForeignKeys})
+		}
+	}
+	return out
+}
+
+// largestFirst returns tables ordered by row count, largest first, for the
+// table and post-schema workers to take in turn: with fewer workers than
+// tables, the longest jobs start in the first wave. Tables whose count
+// isn't known follow in source order.
+func largestFirst(tables []adapters.TableSchema, counts map[string]int64) []adapters.TableSchema {
+	out := append([]adapters.TableSchema(nil), tables...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ni, iok := counts[out[i].Name]
+		nj, jok := counts[out[j].Name]
+		if iok != jok {
+			return iok
+		}
+		return ni > nj
+	})
+	return out
+}
+
 func (e *Engine) createPostSchema(ctx context.Context, tables []adapters.TableSchema, workers int) error {
 	return e.runSchemaJobs(ctx, tables, workers)
 }

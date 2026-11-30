@@ -264,6 +264,17 @@ func (t *Target) DropTable(ctx context.Context, table string) error {
 	return err
 }
 
+// DropForeignKeys implements adapters.ForeignKeyDropper.
+func (t *Target) DropForeignKeys(ctx context.Context, table string, names []string) error {
+	for _, name := range names {
+		if _, err := t.db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE IF EXISTS %s DROP CONSTRAINT IF EXISTS %s`,
+			qualify(table), quote(name))); err != nil {
+			return fmt.Errorf("drop foreign key %s.%s: %w", table, name, err)
+		}
+	}
+	return nil
+}
+
 func (t *Target) TruncateTable(ctx context.Context, table string) error {
 	_, err := t.db.ExecContext(ctx, fmt.Sprintf(`TRUNCATE TABLE %s`, qualify(table)))
 	return err

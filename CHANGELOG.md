@@ -5,6 +5,9 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **The largest tables are copied first.** Table workers take tables by row count, largest first,
+  instead of in the order the source lists them, so a big table no longer starts last and runs
+  alone while the other workers sit idle. Indexes and constraints are built in the same order (#203).
 - **Choose the cutover's quiet time.** The *Cut over* dialog asks how long to watch the source
   for writes once drained (3 seconds by default, up to an hour; it starts from the last cutover's
   value), and so do *Cut over again* and *Cut over anyway*. On the CLI it is
@@ -14,6 +17,12 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
+  refused to drop a table another table's foreign key references; with *truncate*, MySQL and
+  PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
+  A truncate rerun now drops the foreign keys between the migrated tables before emptying them
+  and recreates them after the copy, as a first run does. Foreign keys the source doesn't have
+  are left alone. On MySQL, the drop and the truncate run with foreign key checks off (#192).
 - **A PostgreSQL table whose name contains a dot no longer migrates the wrong table.** XferDB
   names a table outside the connection's schema `schema.table`, so `public."orders.2024"` was
   read as table `2024` in schema `orders`. The migration failed outright, or, when such a table
