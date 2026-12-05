@@ -3056,6 +3056,139 @@ function schemaStepsCard(steps, running) {
     </div>`;
 }
 
+// ---------------------------------------------------------------------------
+// Migration summary: what the run did, and the source and target compared
+// object by object (GET /migrations/:id/summary).
+// ---------------------------------------------------------------------------
+
+const SUMMARY_KINDS = {
+  schema: 'Schemas', table: 'Tables', view: 'Views', materialized_view: 'Materialized views',
+  primary_key: 'Primary keys', index: 'Indexes', foreign_key: 'Foreign keys', check: 'Check constraints',
+  trigger: 'Triggers', sequence: 'Sequences', function: 'Functions', procedure: 'Procedures',
+  package: 'Packages', type: 'Types', extension: 'Extensions', event: 'Events', synonym: 'Synonyms',
+};
+
+function summaryNames(names, truncated) {
+  if (!names || !names.length) return '';
+  return `<div class="summary-names mono">${names.map(esc).join('<br>')}${truncated ? '<br>…' : ''}</div>`;
+}
+
+function summaryObjectRow(o, objects) {
+  const label = SUMMARY_KINDS[o.kind] || esc(o.kind);
+  const num = (n) => (n === null || n === undefined ? '—' : fmtInt(n));
+  let status;
+  if (!o.source) status = '';
+  else if (objects.target_error) status = '<span class="badge cancelled">not compared</span>';
+  else if (o.no_target_kind) status = `<span class="badge cancelled">${esc(objects.target_type)} has none</span>`;
+  else if (!o.missing) status = '<span class="badge ok">all on target</span>';
+  else if (o.copied) status = `<span class="badge fail">${fmtInt(o.missing)} missing</span>`;
+  else status = `<span class="badge warn">${fmtInt(o.missing)} to recreate by hand</span>`;
+  const notSelected = o.not_selected ? ` <span class="hint">(${fmtInt(o.not_selected)} not selected)</span>` : '';
+  const detail = (o.missing_names && o.missing_names.length
+      ? `<div class="hint">Missing on the target${o.copied ? '' : ' (XferDB doesn’t copy these)'}:</div>${summaryNames(o.missing_names, o.missing > o.missing_names.length)}`
+      : '')
+    + (o.source_names && o.source_names.length
+      ? `<div class="hint" style="margin-top:6px;">On the source:</div>${summaryNames(o.source_names, o.truncated)}`
+      : '');
+  const summaryCell = detail
+    ? `<details><summary>${label}</summary>${detail}</details>`
+    : label;
+  return `<tr><td>${summaryCell}</td><td class="num">${num(o.source)}</td><td class="num">${num(o.target)}</td><td>${status}${notSelected}</td></tr>`;
+}
+
+function summaryCardHTML(s, refreshing) {
+  const t = s.tables || {};
+  const box = (label, value) => `<div class="stat-box"><div class="label">${label}</div><div class="value">${value}</div></div>`;
+  const tablesValue = `${fmtInt(t.completed || 0)} / ${fmtInt(t.selected || 0)}`
+    + (t.failed ? ` <span class="badge fail">${fmtInt(t.failed)} failed</span>` : '');
+  let validation = '—';
+  if (s.validation) {
+    const r = s.validation.results || {};
+    const failed = (r.fail || 0) + (r.error || 0);
+    validation = `${esc(s.validation.level)} · ${failed ? `<span class="badge fail">${failed} failed</span>` : `<span class="badge ${s.validation.status === 'completed' ? 'ok' : 'progress'}">${esc(s.validation.status)}</span>`}`;
+  }
+  const steps = (s.schema_steps || []).map((st) => {
+    const kind = { index: 'indexes', foreign_key: 'foreign keys', check: 'checks' }[st.kind] || esc(st.kind);
+    return `${fmtInt(st.done)} ${kind}${st.failed ? ` (<span class="badge fail">${fmtInt(st.failed)} failed</span>)` : ''}`;
+  }).join(' · ');
+  const failedTables = (s.failed_tables || []).map((f) =>
+    `<div class="hint" style="color: var(--danger);"><span class="mono">${esc(f.table_name)}</span>: ${esc(f.error || 'failed')}</div>`).join('');
+
+  const o = s.objects;
+  let objects;
+  if (!o) {
+    objects = `<div class="hint" style="margin-top:10px;"><span class="spinner"></span> Comparing the source and target…</div>`;
+  } else {
+    const notSelected = (o.objects || []).reduce((n, x) => n + (x.not_selected || 0), 0);
+    const toRecreate = (o.objects || []).filter((x) => !x.copied && x.missing && !x.no_target_kind)
+      .map((x) => `${fmtInt(x.missing)} ${(SUMMARY_KINDS[x.kind] || x.kind).toLowerCase()}`);
+    objects = `
+      <div class="hint" style="margin-top:12px;">${esc(o.source_type)} → ${esc(o.target_type)}, compared ${esc(new Date(o.captured_at).toLocaleString())}. Click a kind to see its names.</div>
+      ${o.source_error ? errorBanner('Source not compared: ' + o.source_error) : ''}
+      ${o.target_error ? errorBanner('Target not compared: ' + o.target_error) : ''}
+      ${toRecreate.length ? `<div class="banner warn" style="margin-top:8px;"><span>XferDB doesn’t copy ${toRecreate.join(', ')}: recreate them on the target if you need them.</span></div>` : ''}
+      <div class="schema-steps-wrap"><table class="schema-steps summary-objects">
+        <thead><tr><th>Object</th><th class="num">Source</th><th class="num">Target</th><th>On target</th></tr></thead>
+        <tbody>${(o.objects || []).map((x) => summaryObjectRow(x, o)).join('')}</tbody>
+      </table></div>
+      ${notSelected ? `<div class="hint">${fmtInt(notSelected)} object(s) of tables this migration didn’t select aren’t counted as missing.</div>` : ''}`;
+  }
+  return `
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong>Summary</strong>
+        <button class="btn small" id="summaryRefresh" ${refreshing ? 'disabled' : ''}>${refreshing ? '<span class="spinner"></span> Comparing…' : 'Compare again'}</button>
+      </div>
+      <div class="stat-grid" style="margin-top:10px;">
+        ${box('Tables', tablesValue)}
+        ${box('Rows', `${fmtInt(s.rows_transferred || 0)}${s.rows_total && s.rows_total !== s.rows_transferred ? ` / ${fmtInt(s.rows_total)}` : ''}`)}
+        ${box('Duration', !s.duration_seconds ? '—' : s.duration_seconds < 1 ? '&lt;1s' : fmtDuration(s.duration_seconds))}
+        ${box('Validation', validation)}
+      </div>
+      ${steps ? `<div class="hint">Created after the copy: ${steps}</div>` : ''}
+      ${failedTables}
+      ${objects}
+    </div>`;
+}
+
+// mountSummaryCard shows migId's summary in el, fetching again every few
+// seconds until the server's comparison is there; returns a stop function.
+function mountSummaryCard(el, migId) {
+  let stopped = false;
+  let timer = null;
+  let tries = 0;
+  let refreshing = false;
+  async function load() {
+    if (stopped) return;
+    try {
+      const s = await api.getSummary(migId);
+      if (stopped) return;
+      draw(s);
+      if (!s.objects && ++tries < 40) timer = setTimeout(load, 3000);
+    } catch (err) {
+      if (!stopped) el.innerHTML = '';
+    }
+  }
+  function draw(s) {
+    el.innerHTML = summaryCardHTML(s, refreshing);
+    const btn = el.querySelector('#summaryRefresh');
+    if (btn) btn.addEventListener('click', async () => {
+      refreshing = true;
+      draw(s);
+      try {
+        s = await api.refreshSummary(migId);
+      } catch (err) {
+        el.insertAdjacentHTML('beforeend', errorBanner('Compare failed: ' + err.message));
+      }
+      refreshing = false;
+      if (!stopped) draw(s);
+    });
+  }
+  el.innerHTML = '<div class="card"><strong>Summary</strong><div class="hint"><span class="spinner"></span> Loading…</div></div>';
+  load();
+  return () => { stopped = true; if (timer) clearTimeout(timer); };
+}
+
 async function renderMigrationProgress(migId) {
   document.title = 'XferDB — Migration';
   app.innerHTML = `<div class="loading-block"><span class="spinner"></span> Loading migration…</div>`;
@@ -3085,6 +3218,7 @@ async function renderMigrationProgress(migId) {
     <div id="progressArea"></div>
     <div id="schemaStepsArea"></div>
     <div id="validationArea"></div>
+    <div id="summaryArea"></div>
   `;
   const isLive = mig.mode === 'live';
   // A live migration's latest state, refreshed on every tick (renderLive).
@@ -3102,6 +3236,13 @@ async function renderMigrationProgress(migId) {
     if (stopValidationCard || stopped) return;
     const el = document.getElementById('validationArea');
     if (el) stopValidationCard = mountValidationCard(el, migId, { waitForAuto });
+  }
+  // The summary card, mounted once the migration has ended.
+  let stopSummaryCard = null;
+  function showSummary() {
+    if (stopSummaryCard || stopped) return;
+    const el = document.getElementById('summaryArea');
+    if (el) stopSummaryCard = mountSummaryCard(el, migId);
   }
   let historyLoaded = false;
   let historyOpen = false;
@@ -3299,6 +3440,7 @@ async function renderMigrationProgress(migId) {
           clearTimer();
           // A cutover that completes is followed by its validation.
           showValidation(liveMig.status === 'completed');
+          showSummary();
           return;
         }
         if (!stopped) timer = setTimeout(tick, 1500);
@@ -3316,6 +3458,7 @@ async function renderMigrationProgress(migId) {
         // The server starts the automatic validation right after a
         // migration completes; wait for it rather than report "not validated".
         showValidation(snap.Phase === 'complete');
+        showSummary();
         return;
       }
     } catch (err) {
@@ -3348,6 +3491,7 @@ async function renderMigrationProgress(migId) {
     stopped = true;
     clearTimer();
     if (stopValidationCard) stopValidationCard();
+    if (stopSummaryCard) stopSummaryCard();
   });
 
   // A finished migration's tables, from the migration record (stats history
@@ -3403,6 +3547,7 @@ async function renderMigrationProgress(migId) {
   const finishedStatuses = ['completed', 'failed', 'cancelled'];
   if (finishedStatuses.includes(mig.status)) {
     showValidation(false);
+    showSummary();
     if (isLive) renderLive();
     // Its indexes and constraints, with their timings, stay viewable.
     refreshSchemaSteps(mig.status === 'completed' ? 'complete' : mig.status);

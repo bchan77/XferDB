@@ -5,6 +5,16 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Migration summary.** When a migration ends, XferDB compares the source and target object by
+  object: schemas, tables, views, materialized views, primary keys, indexes, foreign keys,
+  checks, triggers, sequences, functions, procedures, packages, types, extensions, events and
+  synonyms. For each kind it shows how many the source and target have, and which of the
+  source's the target lacks. Views, functions and triggers, which XferDB doesn't copy, are
+  listed so you can recreate them. The summary also has the run's tables, rows, duration,
+  indexes and constraints, and latest validation. It is a *Summary* card on the migration page
+  (with *Compare again*), is printed by `xferdb migrate` when a run ends, is available as
+  `xferdb summary [--names] [--refresh] [--json]` and `GET`/`POST /api/v1/migrations/:id/summary`,
+  and is included in support bundles as `summaries.json`.
 - **The largest tables are copied first.** Table workers take tables by row count, largest first,
   instead of in the order the source lists them, so a big table no longer starts last and runs
   alone while the other workers sit idle. Indexes and constraints are built in the same order (#203).

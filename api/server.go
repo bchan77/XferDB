@@ -55,6 +55,7 @@ func (s *Server) EnableLive(dir string, launcher live.Launcher) {
 	s.live = &live.Manager{DB: s.db, Dir: dir, Launcher: launcher, Log: s.log}
 	s.live.OnCompleted = func(id string, p *adapters.Project) {
 		s.validations.AfterCutover(id, p, s.log.With("migration_id", id))
+		handlers.CaptureSummaryAfter(s.db, id, p, s.log.With("migration_id", id))
 	}
 	s.metrics.SetLive(func() map[string]metrics.LiveStream {
 		out := map[string]metrics.LiveStream{}

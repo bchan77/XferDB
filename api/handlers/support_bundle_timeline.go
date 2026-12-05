@@ -97,6 +97,21 @@ func writeStats(tw *tar.Writer, migs []bundleMigration) {
 	writeTarJSON(tw, "migration_stats.json", out)
 }
 
+// writeSummaries writes summaries.json: each migration's summary (GET
+// /migrations/:id/summary), the source and target compared included.
+func (h *ProjectsHandler) writeSummaries(ctx context.Context, tw *tar.Writer, migs []bundleMigration) {
+	out := map[string]any{}
+	for _, bm := range migs {
+		s, err := BuildSummary(ctx, h.DB, bm.m.ID)
+		if err != nil {
+			out[bm.m.ID] = map[string]string{"error": err.Error()}
+			continue
+		}
+		out[bm.m.ID] = s
+	}
+	writeTarJSON(tw, "summaries.json", out)
+}
+
 // writeValidations writes validations.json: each migration's validation runs
 // with their per-table results.
 func writeValidations(tw *tar.Writer, migs []bundleMigration) {
@@ -291,6 +306,9 @@ migration_stats.json  Progress samples (rows, rate, CPU, memory) of the newest
                       migrations.json are reset to 0; these samples (and the
                       log) show how far it got.
 validations.json      Validation runs and per-table results.
+summaries.json        Each migration's summary: tables, rows, steps, the latest
+                      validation, and the source and target compared object by
+                      object (schemas, tables, views, indexes, functions...).
 schema_plan.json      The project's schema plan, including type overrides.
 project.json          Project settings (passwords removed).
 source_*/target_*     Connection checks, database info and schemas, read when

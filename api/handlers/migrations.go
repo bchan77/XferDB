@@ -314,8 +314,12 @@ func (h *MigrationsHandler) launch(mig *adapters.Migration, p *adapters.Project,
 		err := eng.Run(ctx)
 		if isLive {
 			h.afterLiveSnapshot(migrationID, p, err, migLog)
+			if err != nil {
+				captureSummaryAfter(h.DB, migrationID, p, migLog)
+			}
 			return
 		}
+		captureSummaryAfter(h.DB, migrationID, p, migLog)
 		switch {
 		case perTable != nil:
 			perTable.finish()
