@@ -27,6 +27,11 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
+  forever.** Through `mongos`, the check for a lost stream read too briefly and never saw the
+  shards' *ChangeStreamHistoryLost*. So once capture had been down longer than a shard's oplog
+  window, capture failed on every restart while the migration stayed in streaming. The check
+  now waits for every shard to answer (#243).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
