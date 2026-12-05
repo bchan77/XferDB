@@ -27,6 +27,14 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A live migration from MongoDB or Oracle no longer fails when capture restarts after a long
+  run.** While capture wasn't running, even for a moment (a crash and its restart, a server
+  upgrade), XferDB checked whether the source still had the changes from where the stream
+  *began*, not from where capture resumes. Once the migration had run for longer than the
+  oplog window (or Oracle's redo retention), any capture restart failed it as lost. It now checks
+  from capture's queue and confirmed position. When a stream really is lost, the error names
+  the source's change log (`oplog from …`, `redo from …`) instead of PostgreSQL's replication
+  slot (#240).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.

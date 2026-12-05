@@ -183,6 +183,11 @@ func TestQueueRecoversAfterCrash(t *testing.T) {
 	f.Close()
 	// Simulate the process dying: drop the writer without Close.
 
+	// Read without opening it, the queue ends where the writer will
+	// recover it: the last whole transaction.
+	if pos, err := LastQueued(dir); err != nil || !reflect.DeepEqual(pos, Position{2}) {
+		t.Fatalf("LastQueued = %v, %v, want [2]", pos, err)
+	}
 	w2, err := OpenWriter(dir, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -230,5 +235,29 @@ func TestQueueReaderWaits(t *testing.T) {
 	c, err := r.Next(ctx)
 	if err != nil || c.Seq != 1 {
 		t.Fatalf("Next = %+v, %v", c, err)
+	}
+}
+
+func TestLastQueued(t *testing.T) {
+	dir := t.TempDir()
+	if pos, err := LastQueued(filepath.Join(dir, "none")); err != nil || pos != nil {
+		t.Fatalf("no queue: %v, %v", pos, err)
+	}
+	w, err := OpenWriter(dir, 200) // tiny segments: the last ones hold no Pos
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	if pos, err := LastQueued(dir); err != nil || pos != nil {
+		t.Fatalf("empty queue: %v, %v", pos, err)
+	}
+	for i := 0; i < 6; i++ {
+		w.Append(txn("t", 3, byte(i+1))...)
+	}
+	w.Append(txn("t", 4, 99)[:3]...) // unfinished: no Pos yet
+	w.Sync()
+	w.w.Flush()
+	if pos, err := LastQueued(dir); err != nil || !reflect.DeepEqual(pos, Position{6}) {
+		t.Fatalf("LastQueued = %v, %v, want [6]", pos, err)
 	}
 }
