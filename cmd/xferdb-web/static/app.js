@@ -3215,10 +3215,10 @@ async function renderMigrationProgress(migId) {
       <div class="actions-row" id="migActions"></div>
     </div>
     ${mig.mode === 'live' ? '<div class="card" id="liveArea"></div>' : ''}
-    <div id="summaryArea"></div>
     <div id="progressArea"></div>
     <div id="schemaStepsArea"></div>
     <div id="validationArea"></div>
+    <div id="summaryArea"></div>
   `;
   const isLive = mig.mode === 'live';
   // A live migration's latest state, refreshed on every tick (renderLive).
