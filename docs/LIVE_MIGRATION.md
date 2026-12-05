@@ -400,9 +400,12 @@ with the reason; start it again.
 The readiness check shows a replica set's window (`rs.printReplicationInfo()`
 shows it too) and warns under 24 hours; raise it with `replSetResizeOplog`, or
 set a minimum retention with `oplogMinRetentionHours` (4.4+). Through `mongos`
-the shards' oplogs can't be read, so readiness only reminds you to check each
-shard. On a quiet migration (the migrated collections rarely written while
-the rest of the database is busy) XferDB still moves its resume point forward
+the shards' oplogs can't be read, so readiness opens change streams 72, 24, 6
+and 1 hours back instead: *every shard's oplog still has the last 72h of
+changes*, or a warning under 24 hours with the longest that every shard still
+has. Run `rs.printReplicationInfo()` on each shard for the exact windows. On
+a quiet migration (the migrated collections rarely written while the rest of
+the database is busy) XferDB still moves its resume point forward
 with the oplog, so it doesn't fall out of the window just by waiting.
 
 ## Limitations
