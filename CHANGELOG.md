@@ -27,6 +27,11 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
+  collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
+  delete or key update by a numeric `_id` then made MySQL compare the column numerically and
+  fail with "Truncated incorrect DOUBLE value", leaving the migration stuck in catch-up. An
+  integer key compared with a string column is now bound as text (#237).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
