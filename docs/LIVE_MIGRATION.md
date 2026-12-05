@@ -238,6 +238,9 @@ While it streams, the page shows:
 - **Changes to apply** and **Apply lag**: how far the target is behind.
 - **Behind source**: how far capture is behind the source's WAL.
 - **WAL held on source**: the WAL the source keeps for this migration.
+  From a MongoDB replica set, **Oplog window** instead: the history the oplog
+  holds now, and how long is *left* before it drops changes this migration
+  still needs, at the current write rate.
 - **Queue on disk**: changes captured but not yet applied, on the XferDB server.
 - **Applied**: changes the stream has written to the target, with the rate over
   the last minute, and the table it last wrote to and when.
@@ -385,6 +388,8 @@ are applied.
 Prometheus metrics (`GET /metrics`): `xferdb_cdc_phase`,
 `xferdb_cdc_lag_bytes`, `xferdb_cdc_lag_changes`, `xferdb_cdc_lag_seconds`,
 `xferdb_cdc_queue_bytes`, `xferdb_cdc_source_retained_bytes`,
+`xferdb_cdc_source_retained_seconds` and `xferdb_cdc_retention_left_seconds`
+(MongoDB replica set: the oplog window and the time left),
 `xferdb_cdc_schema_change_paused`.
 
 ### The oplog (MongoDB)
@@ -396,6 +401,14 @@ matters while capture isn't running (the XferDB server down, or unable to
 reach the source). If capture is stopped for longer than the oplog's window,
 the changes it would resume from are gone, and XferDB **fails the migration**
 with the reason; start it again.
+
+Before that happens, the migration page (and `xferdb migrate`) **warns** once
+the oplog would drop changes the migration still needs within an hour, or
+within a quarter of the oplog's window: *the source's oplog will drop changes
+this migration still needs in about N*. Get capture running again (or let it
+catch up), or raise the oplog size. A replica set's oplog window and the time
+left are shown on the page while it streams. Through `mongos` the shards'
+oplogs can't be read, so there is no such warning on a sharded cluster yet.
 
 The readiness check shows a replica set's window (`rs.printReplicationInfo()`
 shows it too) and warns under 24 hours; raise it with `replSetResizeOplog`, or

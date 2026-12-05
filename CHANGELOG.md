@@ -26,6 +26,14 @@ All notable changes to XferDB are documented here.
   `quiet_seconds` it used. An invalid JSON body for that request is now refused (400) instead of
   being ignored.
 
+- **Warning before MongoDB's oplog drops changes a live migration needs.** From a replica set,
+  the migration page shows the oplog's window and how long is left before it drops changes the
+  migration still needs (*Oplog window*, instead of *WAL held on source*), as does
+  `xferdb migrate`. It warns once that is under an hour, or under a quarter of the window, for
+  example while capture is stopped. Metrics: `xferdb_cdc_source_retained_seconds` and
+  `xferdb_cdc_retention_left_seconds` (#186). Not yet on a sharded cluster, whose shards' oplogs
+  can't be read through `mongos` (#187).
+
 ### Fixed
 - **A live migration from MongoDB or Oracle no longer fails when capture restarts after a long
   run.** While capture wasn't running, even for a moment (a crash and its restart, a server

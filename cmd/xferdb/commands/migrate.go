@@ -836,7 +836,9 @@ type liveMigration struct {
 		Cutover      *cutoverView      `json:"cutover"`
 		SchemaChange *schemaChangeView `json:"schema_change"`
 		Retention    *struct {
-			RetainedBytes int64 `json:"retained_bytes"`
+			RetainedBytes int64    `json:"retained_bytes"`
+			WindowSeconds *float64 `json:"window_seconds"`
+			LeftSeconds   *float64 `json:"left_seconds"`
 		} `json:"retention"`
 		Warnings []string `json:"warnings"`
 	} `json:"live"`
@@ -951,8 +953,10 @@ func liveLine(m *liveMigration) string {
 		behind = fmt.Sprintf("%.1fs", *l.BehindSeconds)
 	}
 	line += fmt.Sprintf("  Lag: %s changes, %s, %s behind the source", fmtInt(int64(l.LagChanges)), secs, behind)
-	if l.Retention != nil {
-		line += fmt.Sprintf("  WAL held: %s", fmtBytes(l.Retention.RetainedBytes))
+	if r := l.Retention; r != nil && r.WindowSeconds != nil && r.LeftSeconds != nil {
+		line += fmt.Sprintf("  Oplog: %s, %s left", fmtDuration(*r.WindowSeconds), fmtDuration(*r.LeftSeconds))
+	} else if r != nil {
+		line += fmt.Sprintf("  WAL held: %s", fmtBytes(r.RetainedBytes))
 	}
 	if l.Apply != nil {
 		line += fmt.Sprintf("  Applied: %s", fmtInt(l.Apply.ChangesApplied))
