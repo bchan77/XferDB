@@ -178,7 +178,7 @@ func TestPostgresqlSchemeAndTypeAliases(t *testing.T) {
 }
 
 func TestUnsupportedErrorsListTypesInOrder(t *testing.T) {
-	want := "mongodb, mysql, oracle, postgres, sqlite, yugabyte"
+	want := "mariadb, mongodb, mysql, oracle, postgres, sqlite, yugabyte"
 	for i := 0; i < 20; i++ {
 		_, err := NewSource("nope")
 		if err == nil || !strings.Contains(err.Error(), "(supported: "+want+")") {
