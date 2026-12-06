@@ -94,11 +94,6 @@ func oplogRange(ctx context.Context, client *mongo.Client) (oldest, newest bson.
 	return oldest, newest, true, nil
 }
 
-func oldestOplog(ctx context.Context, client *mongo.Client) (bson.Timestamp, bool, error) {
-	oldest, _, ok, err := oplogRange(ctx, client)
-	return oldest, ok, err
-}
-
 // shardCount returns how many shards a sharded cluster has.
 func shardCount(ctx context.Context, client *mongo.Client) (int, error) {
 	var res struct {

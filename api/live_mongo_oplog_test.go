@@ -44,8 +44,9 @@ func (l *holdLauncher) Start(dir, role string) error {
 // First, with capture running, the oplog rolls past where the stream
 // started: capture resumes from what it confirmed since, so a capture that
 // is down for a moment must not fail the migration as lost (#240). Then,
-// with capture kept down, writes roll the oplog past the resume point: the
-// migration fails as lost, in MongoDB's terms.
+// with capture kept down, writes roll the oplog towards the resume point:
+// the migration page shows the oplog window and the time left, and warns
+// (#186) before the migration is failed as lost, in MongoDB's terms.
 func TestLiveMongoOplogWindow(t *testing.T) {
 	uri := os.Getenv("XFERDB_TEST_MONGO_SMALL_OPLOG")
 	if uri == "" {
@@ -108,6 +109,10 @@ func TestLiveMongoOplogWindow(t *testing.T) {
 		Status string `json:"status"`
 		Error  string `json:"error"`
 		Live   struct {
+			Retention *struct {
+				WindowSeconds *float64 `json:"window_seconds"`
+				LeftSeconds   *float64 `json:"left_seconds"`
+			} `json:"retention"`
 			Warnings []string `json:"warnings"`
 		} `json:"live"`
 	}
@@ -188,7 +193,8 @@ func TestLiveMongoOplogWindow(t *testing.T) {
 	})
 
 	// 2. Capture kept down, writes roll the oplog past the resume point:
-	// the migration fails as lost, saying so in MongoDB's terms.
+	// a warning, with the window and the time left, then the migration
+	// fails as lost, saying so in MongoDB's terms.
 	launcher.hold.Store(true)
 	if err := launcher.Stop(ctx, wdir, worker.RoleCapture); err != nil {
 		t.Fatal(err)
@@ -201,10 +207,23 @@ func TestLiveMongoOplogWindow(t *testing.T) {
 	}
 	var resumeT uint32
 	fmt.Sscanf(string(b), "%d.", &resumeT)
+	warned, window := "", false
+	seen := func(st oplogStatus) {
+		if r := st.Live.Retention; r != nil && r.WindowSeconds != nil && r.LeftSeconds != nil {
+			window = true
+		}
+		for _, w := range st.Live.Warnings {
+			if strings.Contains(w, "oplog will drop changes") {
+				warned = w
+			}
+		}
+	}
 	for deadline := time.Now().Add(10 * time.Minute); oldest() <= resumeT; fill(200) {
-		if st := status(); st.Status == "failed" {
+		st := status()
+		if st.Status == "failed" {
 			t.Fatalf("failed before the oplog rolled past the resume point %s: %s", b, st.Error)
 		}
+		seen(st)
 		if time.Now().After(deadline) {
 			t.Fatalf("the oplog didn't roll past %s", b)
 		}
@@ -215,9 +234,16 @@ func TestLiveMongoOplogWindow(t *testing.T) {
 			if !strings.Contains(st.Error, "change log no longer reaches back") || !strings.Contains(st.Error, "oplog from") || strings.Contains(st.Error, "replication slot") {
 				t.Fatalf("lost, with the wrong reason: %s", st.Error)
 			}
-			t.Logf("failed: %s", st.Error)
+			if warned == "" {
+				t.Fatalf("failed as lost with no oplog warning before: %s", st.Error)
+			}
+			if !window {
+				t.Error("no oplog window / time left reported before it was lost")
+			}
+			t.Logf("warned %q, then failed: %s", warned, st.Error)
 			return
 		}
+		seen(st)
 	}
 	t.Fatalf("not lost once the oplog rolled past the resume point %s", b)
 }

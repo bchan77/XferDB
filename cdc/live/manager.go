@@ -669,8 +669,9 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 			log.Warn("live.retention", "error", err)
 		} else if ret.Lost {
 			return m.failLost(ctx, r, src, ret, stream, log)
-		} else if !cdc.PositionsAreTimes(src) {
-			// A source with time positions keeps no log to measure.
+		} else if !cdc.PositionsAreTimes(src) || ret.WindowSeconds != nil {
+			// A source with time positions keeps no log for the stream to
+			// measure, but may report its log's window (MongoDB, #186).
 			st.Retention = &ret
 		}
 	}
@@ -715,6 +716,21 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 	return nil
 }
 
+// OplogLeftWarning: a migration from MongoDB warns once the oplog would
+// drop changes it still needs within this long (or within a quarter of the
+// oplog's window).
+const OplogLeftWarning = time.Hour
+
+// fmtSeconds is a duration of s seconds, to the second (to the minute past
+// an hour).
+func fmtSeconds(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	if d >= time.Hour {
+		return d.Round(time.Minute).String()
+	}
+	return d.Round(time.Second).String()
+}
+
 // warnings says what needs attention before it ends the migration: capture
 // stopped for a while (the source keeps its log meanwhile) and the source
 // running out of room for the log the stream needs.
@@ -726,7 +742,7 @@ func (r *run) warnings(st Status) []string {
 			r.captureDown = time.Now()
 		} else if down := time.Since(r.captureDown); down >= CaptureDownWarning {
 			w := fmt.Sprintf("Capture has been stopped for %s: the source keeps every change for this migration until it runs again", down.Round(time.Second))
-			if ret != nil {
+			if ret != nil && ret.WindowSeconds == nil {
 				w += fmt.Sprintf(" (%s of WAL so far)", fmtBytes(ret.RetainedBytes))
 			}
 			if r.project != nil && r.project.SourceConfig.Type == adapters.TypeYugabyte {
@@ -746,6 +762,15 @@ func (r *run) warnings(st Status) []string {
 		return out
 	}
 	switch {
+	case ret.WindowSeconds != nil && ret.LeftSeconds != nil:
+		// The oplog: nothing is held for the stream, so warn while the
+		// resume point is near its oldest entry (#186).
+		window, left := *ret.WindowSeconds, *ret.LeftSeconds
+		switch {
+		case left < window/4 || left < OplogLeftWarning.Seconds():
+			out = append(out, fmt.Sprintf("The source's oplog will drop changes this migration still needs in about %s at the current write rate (it holds %s of history): make sure capture runs and keeps up, or raise the oplog size (replSetResizeOplog).",
+				fmtSeconds(left), fmtSeconds(window)))
+		}
 	case ret.State == "unreserved":
 		out = append(out, fmt.Sprintf("The source keeps more WAL for this migration (%s) than max_slot_wal_keep_size allows: PostgreSQL may remove WAL it still needs at its next checkpoint, which ends the migration.", fmtBytes(ret.RetainedBytes)))
 	case ret.SafeBytes != nil && *ret.SafeBytes < (ret.RetainedBytes+*ret.SafeBytes)/4:
