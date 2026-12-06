@@ -32,6 +32,12 @@ All notable changes to XferDB are documented here.
   longer get target columns of their own. Their values were in the parent's column, so those columns
   were NULL in every row. Only a flattened field's children become columns, at any depth. Live
   migrations follow the same columns (#270).
+- **`postgresql://` connection strings** are accepted, as are `type: postgresql` and `type: sqlite3`
+  in a config file; they were refused as an unknown scheme, or passed validation and then had no
+  adapter. A config-file DSN whose scheme XferDB doesn't know now fails when the config loads,
+  naming the scheme, instead of at preflight as `unsupported source adapter ""`. A project that
+  isn't on the server and can't be read from an invalid config file now says why, instead of only
+  "not found". The list of supported adapters in these errors is sorted (#258).
 - **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
   collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
   delete or key update by a numeric `_id` then made MySQL compare the column numerically and

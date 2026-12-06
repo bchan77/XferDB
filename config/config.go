@@ -284,7 +284,13 @@ func validateConnConfig(prefix string, c adapters.ConnectionConfig) error {
 	switch c.Type {
 	case "postgres", "postgresql", "yugabyte", "mysql", "mongodb", "sqlite", "sqlite3", "oracle":
 	case "":
-		// DSN-only is allowed; type is then inferred from DSN prefix.
+		// DSN-only is allowed; type is then inferred from the DSN's scheme
+		// (inferTypes), so an empty type here means the scheme wasn't one
+		// XferDB knows. Said now, naming the scheme, rather than at
+		// preflight as `unsupported source adapter ""` (#258).
+		if c.DSN != "" {
+			return fmt.Errorf("%s.dsn: %s", prefix, unknownSchemeReason(c.DSN))
+		}
 	default:
 		return fmt.Errorf("%s.type %q is not a supported adapter (postgres, yugabyte, mysql, mongodb, sqlite, oracle)", prefix, c.Type)
 	}
@@ -299,11 +305,14 @@ func inferTypes(f *File) {
 	}
 	for i := range f.Projects {
 		p := &f.Projects[i]
-		if p.Source.Type == "" && p.Source.DSN != "" {
-			p.Source.Type = registry.InferTypeFromDSN(p.Source.DSN)
-		}
-		if p.Target.Type == "" && p.Target.DSN != "" {
-			p.Target.Type = registry.InferTypeFromDSN(p.Target.DSN)
+		for _, c := range []*adapters.ConnectionConfig{&p.Source, &p.Target} {
+			if c.Type == "" && c.DSN != "" {
+				c.Type = registry.InferTypeFromDSN(c.DSN)
+			} else {
+				// type: postgresql (or sqlite3) passes validation; the
+				// adapters are registered as postgres and sqlite (#258).
+				c.Type = registry.NormalizeType(c.Type)
+			}
 		}
 	}
 }
@@ -333,4 +342,14 @@ func validateTransferConfig(prefix string, t adapters.TransferConfig) error {
 		return fmt.Errorf("%s.validation_sample: %w", prefix, err)
 	}
 	return nil
+}
+
+// unknownSchemeReason says why a DSN's type couldn't be inferred, without
+// repeating the DSN itself, which may carry a password.
+func unknownSchemeReason(dsn string) string {
+	supported := strings.Join(registry.SupportedAdapters(), ", ")
+	if i := strings.Index(dsn, "://"); i > 0 {
+		return fmt.Sprintf("unknown scheme %q (supported: %s; or set type)", strings.ToLower(dsn[:i]), supported)
+	}
+	return fmt.Sprintf("no URL scheme to infer the adapter from (supported: %s): set type", supported)
 }
