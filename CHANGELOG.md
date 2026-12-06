@@ -27,6 +27,11 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
+  forever.** Through `mongos`, the check for a lost stream read too briefly and never saw the
+  shards' *ChangeStreamHistoryLost*. So once capture had been down longer than a shard's oplog
+  window, capture failed on every restart while the migration stayed in streaming. The check
+  now waits for every shard to answer (#243).
 - **A live migration from MongoDB or Oracle no longer fails when capture restarts after a long
   run.** While capture wasn't running, even for a moment (a crash and its restart, a server
   upgrade), XferDB checked whether the source still had the changes from where the stream
