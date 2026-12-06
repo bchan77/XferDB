@@ -22,7 +22,9 @@ type Target struct {
 	config  adapters.ConnectionConfig
 	mu      sync.RWMutex
 	schemas map[string]*adapters.TableSchema
-	useCopy bool // use LOAD DATA LOCAL INFILE instead of INSERT; only safe when target table is clean
+	// keyTypes caches each table's column DATA_TYPEs for bindKey.
+	keyTypes map[string]map[string]string
+	useCopy  bool // use LOAD DATA LOCAL INFILE instead of INSERT; only safe when target table is clean
 }
 
 func NewTarget() adapters.TargetAdapter {
