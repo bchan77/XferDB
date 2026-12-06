@@ -56,6 +56,9 @@ Or define projects in xferdb.yaml and skip the create/use dance. See
 'xferdb config init' to start a config file.`,
 	Version:      version.Version,
 	SilenceUsage: true,
+	// main prints the error Execute returns; cobra printing it too showed
+	// every error twice (#247).
+	SilenceErrors: true,
 }
 
 func Execute() error {
@@ -74,7 +77,7 @@ func init() {
 	RootCmd.AddCommand(versionCmd)
 	RootCmd.AddCommand(listCmd)
 	RootCmd.AddCommand(supportBundleCmd)
-	RootCmd.AddCommand(configCmd)
+	// configCmd adds itself (config.go).
 }
 
 var versionCmd = &cobra.Command{
