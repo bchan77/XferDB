@@ -426,7 +426,7 @@ func (t *Target) upsertTx(ctx context.Context, tx *sql.Tx, table string, records
 		for i, rec := range chunk {
 			rowPlaceholders[i] = ph
 			for _, col := range cols {
-				allVals = append(allVals, rec[col])
+				allVals = append(allVals, mysqlValue(rec[col]))
 			}
 		}
 
@@ -507,6 +507,26 @@ func (t *Target) writeBatchLoadData(ctx context.Context, table string, batch *ad
 	return nil
 }
 
+// timeOfDayLayout is how a time of day is written to a TIME column.
+const timeOfDayLayout = "15:04:05.999999"
+
+// isTimeOfDay reports whether t is a time of day rather than a timestamp:
+// lib/pq returns a PostgreSQL time on 0000-01-01, which go-sql-driver/mysql
+// refuses ("year is not in the range [1, 9999]: 0"), and no DATETIME or
+// TIMESTAMP is in year 0 (#252).
+func isTimeOfDay(t time.Time) bool {
+	return t.Year() == 0
+}
+
+// mysqlValue converts a record value for an INSERT argument: a time of day
+// becomes its TIME text.
+func mysqlValue(v interface{}) interface{} {
+	if t, ok := v.(time.Time); ok && isTimeOfDay(t) {
+		return t.Format(timeOfDayLayout)
+	}
+	return v
+}
+
 // writeLoadDataField appends v's LOAD DATA text representation to buf,
 // backslash-escaping the characters that are significant to the default
 // FIELDS TERMINATED BY '\t' / LINES TERMINATED BY '\n' / ESCAPED BY '\\'
@@ -526,7 +546,11 @@ func writeLoadDataField(buf *bytes.Buffer, v interface{}) {
 	case string:
 		s = x
 	case time.Time:
-		s = x.Format("2006-01-02 15:04:05.999999")
+		if isTimeOfDay(x) {
+			s = x.Format(timeOfDayLayout)
+		} else {
+			s = x.Format("2006-01-02 15:04:05.999999")
+		}
 	case bool:
 		if x {
 			s = "1"

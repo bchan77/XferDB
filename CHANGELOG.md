@@ -27,6 +27,9 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **PostgreSQL `time` to MySQL.** Copying a PostgreSQL or YugabyteDB `time` column to a MySQL
+  or MariaDB target failed every row with "year is not in the range [1, 9999]: 0". With
+  `--bulk-copy` it was written as a datetime. A time of day is now written as `TIME` text (#252).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
