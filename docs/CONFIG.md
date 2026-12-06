@@ -125,6 +125,8 @@ An older `validate: true|false` key is ignored: nothing ever read it.
 | `type` | `postgres`, `yugabyte`, `mysql`, `mongodb`, `sqlite`, or `oracle` (a source only). Optional if `dsn` already implies it. |
 | `dsn` | Full connection string. Supports `${VAR}` expansion. Overrides the individual fields below if set. |
 | `host`, `port`, `database`, `username`, `password`, `ssl_mode` | Used when `dsn` isn't set. `username`/`password` also support `${VAR}` expansion. |
+| `auth_method` | `password` (the default) or `aws_iam`. `aws_iam` is for PostgreSQL and MySQL on AWS RDS or Aurora: each new connection signs in with a 15-minute token made from the AWS credentials the server runs with (environment, profile, web identity, or instance or task role). Leave `password` out, including out of the `dsn`. The connection uses TLS. |
+| `aws_region` | The region tokens are signed for, with `aws_iam`. The default is the region the RDS endpoint names (`mydb.abc.us-east-1.rds.amazonaws.com`), else `AWS_REGION` or the profile's. |
 
 ## CLI
 

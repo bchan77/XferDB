@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/adapters/iam"
 	"gitea.homelab.local/nextdevops/XferDB/analyzer"
 	"gitea.homelab.local/nextdevops/XferDB/registry"
 	"gitea.homelab.local/nextdevops/XferDB/state"
@@ -56,6 +57,10 @@ func (h *ProjectsHandler) CreateProject(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err := checkTransferConfig(body.TransferConfig); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := checkAuth(body.SourceConfig, body.TargetConfig); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -136,7 +141,8 @@ func (h *ProjectsHandler) UpdateProject(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if body.SourceConfig.Password == "" {
+	// An IAM login (aws_iam) has no password to keep.
+	if body.SourceConfig.Password == "" && !iam.Enabled(body.SourceConfig) {
 		body.SourceConfig.Password = existing.SourceConfig.Password
 	}
 	// Only preserve DSN if the user didn't provide host/port fields.
@@ -144,12 +150,18 @@ func (h *ProjectsHandler) UpdateProject(w http.ResponseWriter, r *http.Request) 
 	if body.SourceConfig.DSN == "" && body.SourceConfig.Host == "" {
 		body.SourceConfig.DSN = existing.SourceConfig.DSN
 	}
-	if body.TargetConfig.Password == "" {
+	// An IAM login (aws_iam) has no password to keep.
+	if body.TargetConfig.Password == "" && !iam.Enabled(body.TargetConfig) {
 		body.TargetConfig.Password = existing.TargetConfig.Password
 	}
 	// Only preserve DSN if the user didn't provide host/port fields.
 	if body.TargetConfig.DSN == "" && body.TargetConfig.Host == "" {
 		body.TargetConfig.DSN = existing.TargetConfig.DSN
+	}
+
+	if err := checkAuth(body.SourceConfig, body.TargetConfig); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	existing.Name = body.Name
@@ -170,6 +182,18 @@ func (h *ProjectsHandler) UpdateProject(w http.ResponseWriter, r *http.Request) 
 	}
 	h.Log.Info("project.updated", "project_id", id, "name", existing.Name)
 	writeJSON(w, http.StatusOK, existing)
+}
+
+// checkAuth refuses a source or target login whose auth_method is unknown
+// or not offered for its database type.
+func checkAuth(source, target adapters.ConnectionConfig) error {
+	if err := iam.Check(source); err != nil {
+		return fmt.Errorf("source_config: %w", err)
+	}
+	if err := iam.Check(target); err != nil {
+		return fmt.Errorf("target_config: %w", err)
+	}
+	return nil
 }
 
 // DeleteProject handles DELETE /api/v1/projects/{id}.
@@ -406,6 +430,8 @@ func (h *ProjectsHandler) GetTableSchema(w http.ResponseWriter, r *http.Request)
 func friendlyConnectError(err error) string {
 	msg := err.Error()
 	switch {
+	case strings.Contains(msg, iam.RefusedHint):
+		return msg // says what an IAM login needs already
 	case strings.Contains(msg, "does not exist") && (strings.Contains(msg, "3D000") || strings.Contains(msg, "database")):
 		// Extract database name from the error if present.
 		return msg + " — create the database first: CREATE DATABASE <name>;"
