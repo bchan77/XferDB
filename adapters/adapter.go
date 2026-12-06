@@ -20,6 +20,12 @@ type ConnectionConfig struct {
 	// empty means public. Other adapters ignore it.
 	Schema string `json:"schema,omitempty" yaml:"schema,omitempty"`
 	DSN    string `json:"dsn" yaml:"dsn"` // optional raw DSN; overrides individual fields if set
+	// MiningDSN is an Oracle source's LogMiner connection for a live
+	// migration (#196): an oracle:// DSN to the root container (CDB$ROOT)
+	// as a common user, for a database whose pluggable databases can't run
+	// LogMiner themselves (19c). Its host and port default to the source's.
+	// Other adapters ignore it.
+	MiningDSN string `json:"mining_dsn,omitempty" yaml:"mining_dsn,omitempty"`
 }
 
 // ErrorPolicy defines how transfer errors are handled.
