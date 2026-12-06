@@ -27,6 +27,12 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A config file that can't be loaded now stops `migrate` and `project create`.** They read
+  their defaults (`defaults.tables`, batch size, workers, bulk copy) from the file, but dropped
+  a file that failed to load: a YAML error, an invalid value, or an unset `${VAR}` in any
+  project. So a run limited to some tables copied every table, with no message. They now fail
+  with the file and the reason, as `xferdb config validate` does, and so does a `--config` path
+  that doesn't exist. No config file at all is still fine (#260).
 - **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
   LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
   "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with
