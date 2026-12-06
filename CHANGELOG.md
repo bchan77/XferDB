@@ -27,6 +27,9 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **`--bulk-copy` of JSON to MySQL.** A table with a JSON column (a PostgreSQL `json`/`jsonb`,
+  or a MySQL/MariaDB JSON) failed `--bulk-copy` to a MySQL target: "Cannot create a JSON value
+  from a string with CHARACTER SET 'binary'". JSON columns are now loaded as text (#254).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
