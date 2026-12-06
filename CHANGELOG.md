@@ -27,6 +27,11 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **MongoDB: no more empty columns for the fields inside an object kept whole.** When a field holding
+  an object is stored as one `jsonb` column (the analyzer's default) or skipped, its sub-fields no
+  longer get target columns of their own. Their values were in the parent's column, so those columns
+  were NULL in every row. Only a flattened field's children become columns, at any depth. Live
+  migrations follow the same columns (#270).
 - **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
   LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
   "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with
