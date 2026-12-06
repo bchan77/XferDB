@@ -26,6 +26,10 @@ All notable changes to XferDB are documented here.
   `quiet_seconds` it used. An invalid JSON body for that request is now refused (400) instead of
   being ignored.
 
+- **Readiness measures a sharded MongoDB cluster's oplog window.** The shards' oplogs can't be
+  read through `mongos`, so the *oplog window* check used to only remind you to check each
+  shard. It now opens change streams 72, 24, 6 and 1 hours back through `mongos`, and reports
+  how far back every shard's oplog still reaches, with a warning under 24 hours (#187).
 - **Warning before MongoDB's oplog drops changes a live migration needs.** From a replica set,
   the migration page shows the oplog's window and how long is left before it drops changes the
   migration still needs (*Oplog window*, instead of *WAL held on source*), as does
