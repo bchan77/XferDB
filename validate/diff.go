@@ -137,7 +137,7 @@ func (d *differ) compare(srcRec, tgtRec map[string]interface{}) {
 	var differing, planned []string
 	for _, c := range d.cols {
 		t := canonicalize(tgtRec[c.tgtKey], c)
-		if canonicalize(srcRec[c.name], c) == t {
+		if canonicalize(sourceValue(srcRec[c.name], c), c) == t {
 			continue
 		}
 		if v, lossy := intended(srcRec[c.name], c); lossy && v == t {
@@ -195,7 +195,11 @@ func shownValues(rec map[string]interface{}, cols []column, target bool) map[str
 		if target {
 			k = c.tgtKey
 		}
-		out[c.name] = shownValue(canonicalize(rec[k], c))
+		v := rec[k]
+		if !target {
+			v = sourceValue(v, c)
+		}
+		out[c.name] = shownValue(canonicalize(v, c))
 	}
 	return out
 }

@@ -124,6 +124,10 @@ type column struct {
 	// lossy is the conversion the target applies because a plan override
 	// narrowed this column (lossy.go); nil when there is none.
 	lossy convertFn
+	// xform is the migration's value transform for this column (#106),
+	// applied to a source value before anything else; nil when there is
+	// none.
+	xform func(interface{}) interface{}
 }
 
 // canonicalize renders v as a byte-stable string so that values meaning the

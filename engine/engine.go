@@ -50,12 +50,18 @@ type Engine struct {
 	// (TransferConfig.ExcludeColumns, #106). Set before any table is copied
 	// and only read after.
 	excluded map[string]map[string]bool
+
+	// transforms maps a table to its columns' value rules
+	// (TransferConfig.Transforms, #106). Set before any table is copied and
+	// only read after.
+	transforms map[string]map[string]adapters.Transform
 }
 
 // writeBatch writes a batch to the target, without the table's excluded
-// columns.
+// columns and with its value transforms applied.
 func (e *Engine) writeBatch(ctx context.Context, table string, b *adapters.Batch) error {
 	adapters.DropColumns(b, e.excluded[table])
+	adapters.ApplyTransforms(b, e.transforms[table])
 	return e.target.WriteBatch(ctx, table, b)
 }
 
@@ -110,6 +116,47 @@ func (e *Engine) excludeColumns(tables []adapters.TableSchema, exclude map[strin
 	}
 	for i := range tables {
 		tables[i] = adapters.WithoutReferencesTo(tables[i], e.excluded)
+	}
+	return nil
+}
+
+// transformColumns checks each table's value transforms against its
+// schema, records them for writeBatch, and makes tables' schemas what the
+// target is to create (WithTransforms; other tables' foreign keys to a
+// transformed column dropped too). A rule naming no selected table or
+// column, or one its column can't take, is an error.
+func (e *Engine) transformColumns(tables []adapters.TableSchema, cfg map[string]map[string]string) error {
+	if unknown := adapters.UnknownTransformTables(cfg, tables); len(unknown) > 0 {
+		return fmt.Errorf("transforms: tables not found in this migration: %s", strings.Join(unknown, ", "))
+	}
+	e.transforms = map[string]map[string]adapters.Transform{}
+	used := map[string]map[string]bool{}
+	for i, t := range tables {
+		// t no longer has an excluded column; say so rather than "no such
+		// column".
+		for _, c := range adapters.TransformColumnNames(cfg, t.Name) {
+			for x := range e.excluded[t.Name] {
+				if strings.EqualFold(c, x) {
+					return fmt.Errorf("transform %s.%s: the column is excluded", t.Name, c)
+				}
+			}
+		}
+		rules, err := adapters.TransformsFor(cfg, t)
+		if err != nil {
+			return err
+		}
+		if len(rules) == 0 {
+			continue
+		}
+		e.transforms[t.Name] = rules
+		used[t.Name] = map[string]bool{}
+		for c := range rules {
+			used[t.Name][c] = true
+		}
+		tables[i] = adapters.WithTransforms(t, rules)
+	}
+	for i := range tables {
+		tables[i] = adapters.WithoutReferencesTo(tables[i], used)
 	}
 	return nil
 }
@@ -241,6 +288,15 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 	}
 
+	if len(cfg.Transforms) > 0 {
+		if len(cfg.ExcludeColumns) == 0 {
+			tables = append([]adapters.TableSchema(nil), tables...)
+		}
+		if err := e.transformColumns(tables, cfg.Transforms); err != nil {
+			return e.fail(ctx, err)
+		}
+	}
+
 	if len(cfg.RowFilters) > 0 {
 		if err := e.filterRows(ctx, tables, cfg.RowFilters); err != nil {
 			return e.fail(ctx, err)
@@ -306,7 +362,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if !dataOnly && !cfg.Truncate {
 		e.emit(ProgressEvent{Kind: EventSchemaPhase, Timestamp: time.Now()})
 
-		if !resuming && adapters.PostgresFamily(e.project.SourceConfig.Type) && adapters.PostgresFamily(e.project.TargetConfig.Type) && len(relationalPlan) == 0 && len(cfg.ExcludeColumns) == 0 {
+		if !resuming && adapters.PostgresFamily(e.project.SourceConfig.Type) && adapters.PostgresFamily(e.project.TargetConfig.Type) && len(relationalPlan) == 0 && len(cfg.ExcludeColumns) == 0 && len(cfg.Transforms) == 0 {
 			ok, err := e.pgDumpPreData(ctx, e.project.SourceConfig, e.project.TargetConfig, cfg.RecreateSchema)
 			if err != nil {
 				return e.fail(ctx, fmt.Errorf("pg_dump pre-data: %w", err))

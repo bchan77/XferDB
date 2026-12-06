@@ -87,6 +87,8 @@ func TestTransferRequest(t *testing.T) {
 			with(map[string]any{"row_filters": map[string]string{"orders": "created_at::date > '2024-01-01'", "users": "status = 'active'"}})},
 		{"where on the only --tables table", []string{"--tables", "orders", "--where", "id % 10 = 0"},
 			with(map[string]any{"tables": []string{"orders"}, "row_filters": map[string]string{"orders": "id % 10 = 0"}})},
+		{"transform", []string{"--transform", "users.email=sha256", "--transform", "users.note=default:n/a=1", "--transform", "public.orders.memo=null"},
+			with(map[string]any{"transforms": map[string]map[string]string{"users": {"email": "sha256", "note": "default:n/a=1"}, "public.orders": {"memo": "null"}}})},
 		{"schema mode and bulk copy", []string{"--truncate", "--bulk-copy"},
 			map[string]any{"recreate_schema": false, "truncate": true, "bulk_copy": true}},
 	}

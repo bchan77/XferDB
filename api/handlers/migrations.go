@@ -113,6 +113,9 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 		// RowFilters replaces the project's row_filters for this run (#106);
 		// an empty object filters none.
 		RowFilters map[string]string `json:"row_filters"`
+		// Transforms replaces the project's transforms for this run (#106);
+		// an empty object transforms none.
+		Transforms map[string]map[string]string `json:"transforms"`
 		// Per-run validation overrides; the project's settings apply otherwise.
 		Validation       *string `json:"validation"`
 		ValidationLevel  *string `json:"validation_level"`
@@ -162,6 +165,9 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 	}
 	if overrides.RowFilters != nil {
 		p.TransferConfig.RowFilters = overrides.RowFilters
+	}
+	if overrides.Transforms != nil {
+		p.TransferConfig.Transforms = overrides.Transforms
 	}
 	if overrides.Validation != nil {
 		p.TransferConfig.Validation = *overrides.Validation
