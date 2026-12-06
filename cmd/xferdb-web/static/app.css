@@ -352,3 +352,12 @@ table.schema-steps td.schema-step-error { color: var(--danger); white-space: nor
 ul.analysis-issues { list-style: none; padding: 0; margin: 8px 0 0; }
 ul.analysis-issues li { padding: 6px 0; border-top: 1px solid var(--border); font-size: 13px; }
 ul.analysis-issues li:first-child { border-top: none; }
+
+/* Tabs (the table page's Reshape card, #106) */
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin: 10px 0 12px; }
+.tab { background: none; border: 1px solid transparent; border-bottom: none; padding: 6px 14px; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; border-radius: 6px 6px 0 0; margin-bottom: -1px; }
+.tab:hover { color: inherit; }
+.tab.active { color: inherit; border-color: var(--border); background: var(--surface, #fff); font-weight: 500; }
+.tab-panel textarea { width: 100%; box-sizing: border-box; }
+.reshape-cols input[type="text"], .reshape-values input[type="text"] { width: 100%; min-width: 160px; box-sizing: border-box; }
+#rsSaveBtn { margin-top: 12px; }

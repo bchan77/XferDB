@@ -391,9 +391,32 @@ func (h *ProjectsHandler) GetTableSchema(w http.ResponseWriter, r *http.Request)
 	if tgt, err := registry.NewTarget(p.TargetConfig.Type); err == nil {
 		if err := tgt.Connect(ctx, p.TargetConfig); err == nil {
 			defer tgt.Close()
-			result.Target, _ = tgt.GetSchema(ctx, table)
+			// The project's reshaping (#106) is what the target should
+			// look like: the analysis compares it with the source as
+			// reshaped, and a renamed table is read under its target name,
+			// its renamed columns reported under the source's names so the
+			// two sides pair up.
+			var renames *adapters.Renames
+			var reshaped *adapters.TableSchema
 			if result.Source != nil {
-				a := analyzer.AnalyzeTable(result.Source, result.Target)
+				s := reshapedSchema(p.TransferConfig, *result.Source)
+				reshaped = &s
+				renames, _ = adapters.RenamesForTable(p.TransferConfig.RenameTables, p.TransferConfig.RenameColumns, s)
+			}
+			result.Target, _ = tgt.GetSchema(ctx, renames.Table(table))
+			if cols := renames.Columns(table); result.Target != nil && len(cols) > 0 {
+				back := make(map[string]string, len(cols))
+				for from, to := range cols {
+					back[to] = from
+				}
+				for i, c := range result.Target.Columns {
+					if from, ok := back[c.Name]; ok {
+						result.Target.Columns[i].Name = from
+					}
+				}
+			}
+			if reshaped != nil {
+				a := analyzer.AnalyzeTable(reshaped, result.Target)
 				result.Analysis = &a
 			}
 		}
@@ -519,4 +542,17 @@ func liveChecks(ctx context.Context, db *state.MetaDB, p *adapters.Project, src 
 		}
 	}
 	return res
+}
+
+// reshapedSchema is source table s as the project's excluded columns and
+// value transforms make it on the target. A setting that doesn't fit the
+// table is left out here; the migration reports it.
+func reshapedSchema(tc adapters.TransferConfig, s adapters.TableSchema) adapters.TableSchema {
+	if drop, err := adapters.ExcludedFor(tc.ExcludeColumns, s); err == nil && drop != nil {
+		s = adapters.WithoutColumns(s, drop)
+	}
+	if rules, err := adapters.TransformsFor(tc.Transforms, s); err == nil {
+		s = adapters.WithTransforms(s, rules)
+	}
+	return s
 }
