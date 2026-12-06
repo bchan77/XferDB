@@ -43,6 +43,13 @@ All notable changes to XferDB are documented here.
   from capture's queue and confirmed position. When a stream really is lost, the error names
   the source's change log (`oplog from …`, `redo from …`) instead of PostgreSQL's replication
   slot (#240).
+- **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
+  LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
+  "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with
+  backoff forever while the migration stayed *in progress / streaming*, and a cutover waited at
+  *drain* indefinitely. Such errors are now marked permanent: the worker isn't restarted, the
+  migration fails with the error and its stream is torn down, and a running cutover stops with
+  the same message (#228).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
