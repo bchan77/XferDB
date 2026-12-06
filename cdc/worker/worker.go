@@ -139,9 +139,13 @@ func Run(ctx context.Context, dir, role string) (err error) {
 	defer release()
 	defer func() {
 		if err != nil && ctx.Err() == nil {
+			if cdc.IsPermanent(err) {
+				_ = writeFileAtomic(filepath.Join(dir, role+".permanent"), nil)
+			}
 			_ = writeFileAtomic(filepath.Join(dir, role+".error"), []byte(err.Error()))
 		}
 	}()
+	_ = os.Remove(filepath.Join(dir, role+".permanent"))
 	_ = os.Remove(filepath.Join(dir, role+".error"))
 	spec, err := ReadSpec(dir)
 	if err != nil {
@@ -315,13 +319,32 @@ var ErrAlreadyRunning = errors.New("worker already running")
 // ErrNotRunning means a worker has no status endpoint: it isn't running.
 var ErrNotRunning = errors.New("worker not running")
 
+// ErrPermanent means a worker stopped on an error a restart can't get past
+// (cdc.Permanent): it comes with ErrNotRunning from ReadStatus.
+var ErrPermanent = errors.New("worker failed permanently")
+
+// stoppedError is ReadStatus's error for a worker that stopped and left a
+// reason: ErrNotRunning, and ErrPermanent too when the reason is permanent.
+type stoppedError struct {
+	reason    string
+	permanent bool
+}
+
+func (e *stoppedError) Error() string { return ErrNotRunning.Error() + ": " + e.reason }
+
+func (e *stoppedError) Is(target error) bool {
+	return target == ErrNotRunning || (e.permanent && target == ErrPermanent)
+}
+
 // ReadStatus asks the worker of role on dir for its status. If it isn't
-// running, the error says why it stopped when it left a reason.
+// running, the error says why it stopped when it left a reason, and
+// matches ErrPermanent when that reason is permanent.
 func ReadStatus(ctx context.Context, dir, role string) (*Status, error) {
 	b, err := os.ReadFile(filepath.Join(dir, role+".addr"))
 	if os.IsNotExist(err) {
 		if reason, err := os.ReadFile(filepath.Join(dir, role+".error")); err == nil {
-			return nil, fmt.Errorf("%w: %s", ErrNotRunning, strings.TrimSpace(string(reason)))
+			_, perr := os.Stat(filepath.Join(dir, role+".permanent"))
+			return nil, &stoppedError{reason: strings.TrimSpace(string(reason)), permanent: perr == nil}
 		}
 		return nil, ErrNotRunning
 	}

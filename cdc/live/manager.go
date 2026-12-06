@@ -140,7 +140,7 @@ type run struct {
 	lastApply *cdc.ApplyStatus
 	// cutover is the latest cutover's progress; cutoverCancel stops it.
 	cutover       *CutoverStatus
-	cutoverCancel context.CancelFunc
+	cutoverCancel context.CancelCauseFunc
 	// captureDown is when capture was first seen not running, if it isn't.
 	captureDown time.Time
 	// applied is apply's ChangesApplied over the last rateWindow, for the
@@ -450,7 +450,7 @@ func (m *Manager) Stop(ctx context.Context, id string, project *adapters.Project
 	if r := m.get(id); r != nil {
 		r.mu.Lock()
 		if r.cutoverCancel != nil {
-			r.cutoverCancel()
+			r.cutoverCancel(nil)
 		}
 		r.mu.Unlock()
 		m.forget(r)
@@ -605,13 +605,19 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 		st.StartPos, st.CatchUpPos = stream.StartPos, stream.CatchupPos
 	}
 
-	capSt, capErr := m.ensure(ctx, r, worker.RoleCapture, true, log)
+	capSt, capErr, capPerm := m.ensure(ctx, r, worker.RoleCapture, true, log)
+	if capPerm {
+		return m.failPermanent(ctx, r, worker.RoleCapture, capErr, log)
+	}
 	if capSt != nil {
 		st.Capture = capSt.Capture
 	} else if capErr != "" {
 		st.CaptureError = capErr
 	}
-	appSt, appErr := m.ensure(ctx, r, worker.RoleApply, applying && !paused, log)
+	appSt, appErr, appPerm := m.ensure(ctx, r, worker.RoleApply, applying && !paused, log)
+	if appPerm {
+		return m.failPermanent(ctx, r, worker.RoleApply, appErr, log)
+	}
 	if appSt != nil {
 		st.Apply = appSt.Apply
 	} else if appErr != "" {
@@ -834,12 +840,29 @@ func (m *Manager) failLost(ctx context.Context, r *run, src cdc.ChangeSource, re
 		msg = fmt.Sprintf("the replication slot %s is gone from the source (dropped outside XferDB, or the source failed over to a server without it): changes can't be streamed any more. Start the migration again", slot)
 	}
 	log.Error("live.stream_lost", "state", ret.State)
+	return m.fail(ctx, r, errors.New(msg), log)
+}
+
+// failPermanent fails a migration whose worker of role stopped on an error
+// a restart can't get past (cdc.Permanent), such as a change the source
+// can't decode: restarting it would only retry the same change forever
+// while the migration looked healthy.
+func (m *Manager) failPermanent(ctx context.Context, r *run, role, reason string, log *slog.Logger) error {
+	log.Error("live.worker_failed", "role", role, "reason", reason)
+	reason = strings.TrimPrefix(reason, worker.ErrNotRunning.Error()+": ")
+	return m.fail(ctx, r, fmt.Errorf("%s stopped: %s", role, reason), log)
+}
+
+// fail ends a live migration with err: a running cutover stops with err as
+// its failed step's detail, the migration is failed and its stream torn
+// down as for any failure.
+func (m *Manager) fail(ctx context.Context, r *run, err error, log *slog.Logger) error {
 	r.mu.Lock()
 	if r.cutoverCancel != nil {
-		r.cutoverCancel()
+		r.cutoverCancel(err)
 	}
 	r.mu.Unlock()
-	if err := m.DB.SetMigrationError(ctx, r.id, errors.New(msg)); err != nil {
+	if err := m.DB.SetMigrationError(ctx, r.id, err); err != nil {
 		return err
 	}
 	if err := m.teardown(ctx, r.id, r.project); err != nil {
@@ -910,22 +933,23 @@ func (m *Manager) tables(r *run) ([]string, error) {
 
 // ensure makes the worker of role run when want is set, or stop when not,
 // and returns its status while it runs, or why it stopped. A worker that
-// keeps failing is restarted with a growing delay, up to a minute.
-func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, log *slog.Logger) (*worker.Status, string) {
+// keeps failing is restarted with a growing delay, up to a minute; one that
+// stopped on a permanent error (worker.ErrPermanent) is not restarted, and
+// permanent is set for the caller to fail the migration.
+func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, log *slog.Logger) (st *worker.Status, reason string, permanent bool) {
 	st, err := worker.ReadStatus(ctx, r.dir, role)
 	if err == nil {
 		if !want {
 			if err := m.Launcher.Stop(ctx, r.dir, role); err != nil {
 				log.Warn("live.stop_worker", "role", role, "error", err)
 			}
-			return nil, ""
+			return nil, "", false
 		}
 		if b := r.backoff[role]; b != nil && time.Now().After(b.next.Add(time.Minute)) {
 			delete(r.backoff, role) // up for a while: reset the delay
 		}
-		return st, ""
+		return st, "", false
 	}
-	reason := ""
 	if errors.Is(err, worker.ErrNotRunning) {
 		if msg := err.Error(); msg != worker.ErrNotRunning.Error() {
 			reason = msg
@@ -934,11 +958,14 @@ func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, lo
 		reason = err.Error()
 	}
 	if !want {
-		return nil, ""
+		return nil, "", false
+	}
+	if errors.Is(err, worker.ErrPermanent) {
+		return nil, reason, true
 	}
 	b := r.backoff[role]
 	if b != nil && time.Now().Before(b.next) {
-		return nil, reason // started recently: give it time, or wait out the delay
+		return nil, reason, false // started recently: give it time, or wait out the delay
 	}
 	if b == nil {
 		b = &backoff{delay: 2 * time.Second}
@@ -951,9 +978,9 @@ func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, lo
 		log.Warn("live.restart_worker", "role", role, "reason", reason)
 	}
 	if err := m.Launcher.Start(r.dir, role); err != nil {
-		return nil, err.Error()
+		return nil, err.Error(), false
 	}
-	return nil, reason
+	return nil, reason, false
 }
 
 // ProjectFor rebuilds the project a live migration runs with: the stored
