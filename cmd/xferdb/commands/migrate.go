@@ -87,9 +87,9 @@ tables that did complete are still validated.`,
 			extra["validation_sample"] = validationSample
 		}
 
-		var loader *config.Loader
-		if l, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-			loader = l
+		loader, err := loadSettings()
+		if err != nil {
+			return err
 		}
 		req := transferRequest(cmd.Flags(), loader)
 

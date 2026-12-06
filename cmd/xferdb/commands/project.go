@@ -56,10 +56,11 @@ var projectCreateCmd = &cobra.Command{
 		// batch-size/table-workers: CLI flag wins if the user passed it; otherwise
 		// fall back through env var / config file defaults before the built-in floor.
 		builtIn := adapters.TransferConfig{BatchSize: 1000, TableWorkers: 1}
-		resolved := builtIn
-		if loader, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-			resolved = config.ResolveTransferConfig(loader, builtIn)
+		loader, err := loadSettings()
+		if err != nil {
+			return err
 		}
+		resolved := config.ResolveTransferConfig(loader, builtIn)
 		if cmd.Flags().Changed("batch-size") {
 			resolved.BatchSize = batchSize
 		}
