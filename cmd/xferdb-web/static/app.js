@@ -673,22 +673,6 @@ async function renderProjectCreate() {
   mountConnEditor(srcEditor, 'src', { type: 'postgres' }, false);
   mountConnEditor(tgtEditor, 'tgt', { type: 'postgres' }, true);
 
-  // Disable segment workers for MongoDB sources
-  function updateSegmentState() {
-    const srcType = document.getElementById('src-type').value;
-    const segmentInput = document.getElementById('p-segment');
-    const segmentHint = document.getElementById('p-segment-hint');
-    if (srcType === 'mongodb') {
-      segmentInput.disabled = true;
-      segmentInput.value = '0';
-      segmentHint.textContent = 'Not supported for MongoDB sources';
-    } else {
-      segmentInput.disabled = false;
-      segmentHint.textContent = 'Workers per table (0 = disabled)';
-    }
-  }
-  document.getElementById('src-type').addEventListener('change', updateSegmentState);
-
   document.getElementById('createBtn').addEventListener('click', async () => {
     const name = document.getElementById('p-name').value.trim();
     const errEl = document.getElementById('createErr');
@@ -2766,7 +2750,6 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
   }
 
   function mountStartForm(migs, sourceType, targetType) {
-    const segmentDisabled = sourceType === 'mongodb';
     // The form starts from the project's saved defaults, which the last run
     // from this form wrote (see saveRunOptions). Schema mode, bulk copy and
     // table selection aren't remembered: a stale "drop & recreate" left
@@ -2788,7 +2771,7 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
           <div><label>Batch size</label><input type="number" id="m-batch" min="1" value="${esc(tc.batch_size > 0 ? tc.batch_size : 1000)}"><div class="hint">Rows per INSERT batch</div></div>
         </div>
         <div class="field-row">
-          <div><label>Segment workers</label><input type="number" id="m-segment" min="0" value="${esc(tc.segment_workers > 0 ? tc.segment_workers : 0)}" ${segmentDisabled ? 'disabled' : ''}><div class="hint">${segmentDisabled ? 'Not supported for MongoDB sources' : 'Workers per table (0 = disabled)'}</div></div>
+          <div><label>Segment workers</label><input type="number" id="m-segment" min="0" value="${esc(tc.segment_workers > 0 ? tc.segment_workers : 0)}"><div class="hint">Workers per table (0 = disabled)</div></div>
           <div></div>
         </div>
         ${validationOptionsHTML('m', transferCfg)}

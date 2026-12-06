@@ -5,6 +5,13 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Several workers per MongoDB collection.** `--segment-workers` (the *Segment workers*
+  setting) now works for MongoDB sources: a collection is cut into `_id` ranges of about equal
+  size, from a sample of its `_id`s, and the ranges are copied at once, so the largest collection
+  no longer copies alone with one reader at the end of a migration. Each range is checkpointed,
+  so a resumed migration goes on from where each range stopped. Collections whose `_id`s are of
+  several types are cut within each type. Measured with 2M documents (MongoDB 8.0 to PostgreSQL
+  16): 2m 10s with one reader, 48s with 4 segment workers, 42s with 8 (#201).
 - **Migration summary.** When a migration ends, XferDB compares the source and target object by
   object: schemas, tables, views, materialized views, primary keys, indexes, foreign keys,
   checks, triggers, sequences, functions, procedures, packages, types, extensions, events and

@@ -192,7 +192,7 @@ func init() {
 	migrateCmd.Flags().Bool("recreate-schema", false, "Drop and recreate target tables before migrating")
 	migrateCmd.Flags().Bool("truncate", false, "Truncate target tables before loading data (keeps schema)")
 	migrateCmd.Flags().Int("table-workers", 0, "Number of tables to migrate concurrently (0 = use the project's setting)")
-	migrateCmd.Flags().Int("segment-workers", 0, "Number of parallel workers per table (splits by PK range; falls back to OFFSET when no integer PK; 0 = use the project's setting)")
+	migrateCmd.Flags().Int("segment-workers", 0, "Number of parallel workers per table (splits by PK range; falls back to OFFSET when no integer PK; MongoDB: by _id range; 0 = use the project's setting)")
 	migrateCmd.Flags().Bool("offset-segments", false, "Force OFFSET-based segment splitting even when a PK is available (use with --segment-workers)")
 	migrateCmd.Flags().Int("batch-size", 0, "Rows per batch (overrides the project default; 0 = use project default)")
 	migrateCmd.Flags().Bool("bulk-copy", false, "Use the target's fast bulk-load path for writes — postgres: COPY, mysql: LOAD DATA LOCAL INFILE, sqlite: batched inserts (faster; combine with --truncate or --recreate-schema)")
