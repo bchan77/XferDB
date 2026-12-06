@@ -384,15 +384,19 @@ func resolveProjectID(name string) (string, error) {
 		}
 	}
 
-	if loader, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-		if proj := loader.FindProject(name); proj != nil {
-			id, err := createProject(proj.Name, proj.Description, proj.Source, proj.Target, proj.Transfer)
-			if err != nil {
-				return "", fmt.Errorf("auto-create project %q from %s: %w", name, loader.Path(), err)
-			}
-			fmt.Printf("Project %q not found on the server; created it from %s.\n", name, loader.Path())
-			return id, nil
+	loader, cfgErr := config.Load(ConfigPath)
+	if cfgErr != nil {
+		// The project may well be defined there: say why it wasn't read
+		// rather than only "not found" (#258).
+		return "", fmt.Errorf("project %q not found on the server, and the config file could not be read: %w", name, cfgErr)
+	}
+	if proj := loader.FindProject(name); proj != nil {
+		id, err := createProject(proj.Name, proj.Description, proj.Source, proj.Target, proj.Transfer)
+		if err != nil {
+			return "", fmt.Errorf("auto-create project %q from %s: %w", name, loader.Path(), err)
 		}
+		fmt.Printf("Project %q not found on the server; created it from %s.\n", name, loader.Path())
+		return id, nil
 	}
 
 	return "", fmt.Errorf("project %q not found", name)
