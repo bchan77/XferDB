@@ -238,6 +238,9 @@ While it streams, the page shows:
 - **Changes to apply** and **Apply lag**: how far the target is behind.
 - **Behind source**: how far capture is behind the source's WAL.
 - **WAL held on source**: the WAL the source keeps for this migration.
+  From a MongoDB replica set, **Oplog window** instead: the history the oplog
+  holds now, and how long is *left* before it drops changes this migration
+  still needs, at the current write rate.
 - **Queue on disk**: changes captured but not yet applied, on the XferDB server.
 - **Applied**: changes the stream has written to the target, with the rate over
   the last minute, and the table it last wrote to and when.
@@ -385,6 +388,8 @@ are applied.
 Prometheus metrics (`GET /metrics`): `xferdb_cdc_phase`,
 `xferdb_cdc_lag_bytes`, `xferdb_cdc_lag_changes`, `xferdb_cdc_lag_seconds`,
 `xferdb_cdc_queue_bytes`, `xferdb_cdc_source_retained_bytes`,
+`xferdb_cdc_source_retained_seconds` and `xferdb_cdc_retention_left_seconds`
+(MongoDB replica set: the oplog window and the time left),
 `xferdb_cdc_schema_change_paused`.
 
 ### The oplog (MongoDB)
@@ -396,6 +401,14 @@ matters while capture isn't running (the XferDB server down, or unable to
 reach the source). If capture is stopped for longer than the oplog's window,
 the changes it would resume from are gone, and XferDB **fails the migration**
 with the reason; start it again.
+
+Before that happens, the migration page (and `xferdb migrate`) **warns** once
+the oplog would drop changes the migration still needs within an hour, or
+within a quarter of the oplog's window: *the source's oplog will drop changes
+this migration still needs in about N*. Get capture running again (or let it
+catch up), or raise the oplog size. A replica set's oplog window and the time
+left are shown on the page while it streams. Through `mongos` the shards'
+oplogs can't be read, so there is no such warning on a sharded cluster yet.
 
 The readiness check shows a replica set's window (`rs.printReplicationInfo()`
 shows it too) and warns under 24 hours; raise it with `replSetResizeOplog`, or
@@ -435,7 +448,7 @@ with the oplog, so it doesn't fall out of the window just by waiting.
 | *Capture worker: ... Failed to get the beforeimage for tablet_id ... (SQLSTATE XX000)* (YugabyteDB) | A transaction changed the same row more than once, and the source can't send its old values. Set the tserver gflag `cdc_enable_intra_transactional_before_image=true` on every tserver (2025.2.4+) and restart them. Set it before starting: a transaction the stream has already reached may still fail, in which case cancel and start a new live migration. |
 | Readiness: *the source is a standalone server* (MongoDB) | Run it as a replica set: restart `mongod` with `--replSet rs0` and run `rs.initiate()`. Even one member is enough. |
 | Readiness: *can open a change stream* fails (MongoDB) | Grant the login the `read` role (or the `changeStream` and `find` actions) on the migrated database. |
-| Migration failed: *the source's oplog no longer has the changes this stream needs* (MongoDB) | Capture was stopped for longer than the oplog's window (see [The oplog](#the-oplog-mongodb)). Raise the window and start a new live migration. |
+| Migration failed: *the source's change log no longer reaches back to where capture resumes this live migration (oplog from …)* (MongoDB; *redo from …* on Oracle) | Capture was stopped for longer than the oplog's window (see [The oplog](#the-oplog-mongodb)). Raise the window and start a new live migration. |
 | *Capture worker: ... dropped / renamed on the source* (MongoDB) | A migrated collection (or the database) was dropped or renamed while streaming. The migration can't go on: start a new one. |
 | *Apply worker: ... (restarting)* | A change couldn't be applied to the target, often a schema difference. The error names the table. |
 | *writes are still happening on the source* at cutover | Something still writes to a migrated table. Stop it and cut over again. |

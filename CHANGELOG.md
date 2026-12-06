@@ -30,6 +30,13 @@ All notable changes to XferDB are documented here.
   read through `mongos`, so the *oplog window* check used to only remind you to check each
   shard. It now opens change streams 72, 24, 6 and 1 hours back through `mongos`, and reports
   how far back every shard's oplog still reaches, with a warning under 24 hours (#187).
+- **Warning before MongoDB's oplog drops changes a live migration needs.** From a replica set,
+  the migration page shows the oplog's window and how long is left before it drops changes the
+  migration still needs (*Oplog window*, instead of *WAL held on source*), as does
+  `xferdb migrate`. It warns once that is under an hour, or under a quarter of the window, for
+  example while capture is stopped. Metrics: `xferdb_cdc_source_retained_seconds` and
+  `xferdb_cdc_retention_left_seconds` (#186). Not yet on a sharded cluster, whose shards' oplogs
+  can't be read through `mongos` (#187).
 
 ### Fixed
 - **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
@@ -37,6 +44,37 @@ All notable changes to XferDB are documented here.
   shards' *ChangeStreamHistoryLost*. So once capture had been down longer than a shard's oplog
   window, capture failed on every restart while the migration stayed in streaming. The check
   now waits for every shard to answer (#243).
+- **A live migration from MongoDB or Oracle no longer fails when capture restarts after a long
+  run.** While capture wasn't running, even for a moment (a crash and its restart, a server
+  upgrade), XferDB checked whether the source still had the changes from where the stream
+  *began*, not from where capture resumes. Once the migration had run for longer than the
+  oplog window (or Oracle's redo retention), any capture restart failed it as lost. It now checks
+  from capture's queue and confirmed position. When a stream really is lost, the error names
+  the source's change log (`oplog from …`, `redo from …`) instead of PostgreSQL's replication
+  slot (#240).
+- **MongoDB: no more empty columns for the fields inside an object kept whole.** When a field holding
+  an object is stored as one `jsonb` column (the analyzer's default) or skipped, its sub-fields no
+  longer get target columns of their own. Their values were in the parent's column, so those columns
+  were NULL in every row. Only a flattened field's children become columns, at any depth. Live
+  migrations follow the same columns (#270).
+- **`--bulk-copy` of JSON to MySQL.** A table with a JSON column (a PostgreSQL `json`/`jsonb`,
+  or a MySQL/MariaDB JSON) failed `--bulk-copy` to a MySQL target: "Cannot create a JSON value
+  from a string with CHARACTER SET 'binary'". JSON columns are now loaded as text (#254).
+- **PostgreSQL `time` to MySQL.** Copying a PostgreSQL or YugabyteDB `time` column to a MySQL
+  or MariaDB target failed every row with "year is not in the range [1, 9999]: 0". With
+  `--bulk-copy` it was written as a datetime. A time of day is now written as `TIME` text (#252).
+- **Unsigned integers from MySQL to PostgreSQL.** A MySQL table with an unsigned integer column
+  failed `CREATE TABLE` on a PostgreSQL or YugabyteDB target (`syntax error at or near
+  "unsigned"`). Each unsigned integer now maps to the next wider type, so its largest value fits:
+  `tinyint unsigned` to `smallint`, `smallint`/`mediumint unsigned` to `integer`, `int unsigned`
+  to `bigint`, `bigint unsigned` to `numeric(20)`. Unsigned `decimal`, `float` and `double` map as
+  their signed type (#249).
+- **A config file that can't be loaded now stops `migrate` and `project create`.** They read
+  their defaults (`defaults.tables`, batch size, workers, bulk copy) from the file, but dropped
+  a file that failed to load: a YAML error, an invalid value, or an unset `${VAR}` in any
+  project. So a run limited to some tables copied every table, with no message. They now fail
+  with the file and the reason, as `xferdb config validate` does, and so does a `--config` path
+  that doesn't exist. No config file at all is still fine (#260).
 - **`postgresql://` connection strings** are accepted, as are `type: postgresql` and `type: sqlite3`
   in a config file; they were refused as an unknown scheme, or passed validation and then had no
   adapter. A config-file DSN whose scheme XferDB doesn't know now fails when the config loads,

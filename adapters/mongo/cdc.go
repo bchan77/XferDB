@@ -107,7 +107,9 @@ func (s *ChangeSource) SetPlan(plan []state.SchemaPlanRow) error {
 		if row.IsPK {
 			s.keyCols[c] = append(s.keyCols[c], row.PgColumn)
 		}
-		if row.Strategy != "skip" && row.Strategy != "flatten" {
+	}
+	for c, rows := range s.plan {
+		for _, row := range columnRows(rows) {
 			s.columns[c] = append(s.columns[c], row.PgColumn)
 		}
 	}
@@ -682,14 +684,20 @@ func (s *ChangeSource) RetentionAt(ctx context.Context, resume cdc.Position) (cd
 	if topo == topoSharded {
 		return s.probeRetention(ctx, p)
 	}
-	oldest, ok, err := oldestOplog(ctx, s.client)
+	oldest, newest, ok, err := oplogRange(ctx, s.client)
 	if err != nil || !ok {
 		return cdc.Retention{}, err
 	}
 	ret := cdc.Retention{State: "oplog from " + time.Unix(int64(oldest.T), 0).UTC().Format(time.RFC3339)}
 	if p.less(position{T: oldest.T, I: oldest.I}) {
 		ret.Lost = true
+		return ret, nil
 	}
+	// The oplog drops its oldest entries as fast as it is written: at the
+	// current rate, the resume point leaves it in about (resume - oldest).
+	window := float64(newest.T) - float64(oldest.T)
+	left := float64(p.T) - float64(oldest.T)
+	ret.WindowSeconds, ret.LeftSeconds = &window, &left
 	return ret, nil
 }
 
