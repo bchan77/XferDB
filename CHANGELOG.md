@@ -27,6 +27,9 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **PostgreSQL `time` to MySQL.** Copying a PostgreSQL or YugabyteDB `time` column to a MySQL
+  or MariaDB target failed every row with "year is not in the range [1, 9999]: 0". With
+  `--bulk-copy` it was written as a datetime. A time of day is now written as `TIME` text (#252).
 - **Unsigned integers from MySQL to PostgreSQL.** A MySQL table with an unsigned integer column
   failed `CREATE TABLE` on a PostgreSQL or YugabyteDB target (`syntax error at or near
   "unsigned"`). Each unsigned integer now maps to the next wider type, so its largest value fits:
