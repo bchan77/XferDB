@@ -109,7 +109,7 @@ func CaptureSummary(ctx context.Context, db *state.MetaDB, id string, p *adapter
 			selected[strings.ToLower(t)] = true
 		}
 	}
-	inv.Objects = summary.Compare(src, tgt, selected)
+	inv.Objects = summary.Compare(src, tgt, selected, p.TransferConfig.RenameTables)
 	b, err := json.Marshal(inv)
 	if err != nil {
 		return err

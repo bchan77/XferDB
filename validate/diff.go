@@ -85,6 +85,7 @@ func diffKey(schema *adapters.TableSchema, cols []column) ([]column, string) {
 type differ struct {
 	src, tgt  adapters.SourceAdapter
 	table     string
+	tgtTable  string // the table's name on the target (renamed, #106)
 	cols      []column
 	key       []column
 	batchSize int
@@ -100,12 +101,12 @@ type differ struct {
 	sampleKeys []string
 }
 
-func newDiffer(src, tgt adapters.SourceAdapter, table string, cols, key []column, batchSize, sample int) *differ {
+func newDiffer(src, tgt adapters.SourceAdapter, table, tgtTable string, cols, key []column, batchSize, sample int) *differ {
 	if sample >= 100 {
 		sample = 0
 	}
 	return &differ{
-		src: src, tgt: tgt, table: table, cols: cols, key: key,
+		src: src, tgt: tgt, table: table, tgtTable: tgtTable, cols: cols, key: key,
 		batchSize: batchSize, sample: sample,
 		rng:      rand.New(rand.NewSource(rand.Int63())),
 		examples: make(map[string][]state.ValidationDiff),
@@ -245,7 +246,7 @@ func (d *differ) pick() bool {
 func (d *differ) byRange(ctx context.Context, srcRows int64) (string, error) {
 	k := d.key[0]
 	lo, hi, okSrc := pkRange(ctx, d.src, d.table, k.name)
-	tlo, thi, okTgt := pkRange(ctx, d.tgt, d.table, k.tgtKey)
+	tlo, thi, okTgt := pkRange(ctx, d.tgt, d.tgtTable, k.tgtKey)
 	switch {
 	case !okSrc && !okTgt:
 		return "", nil
@@ -324,7 +325,7 @@ func (d *differ) window(ctx context.Context, from int64, toEnd bool) (int64, boo
 
 	tgtRows := make(map[string]map[string]interface{})
 	for cur := from; ; {
-		tb, err := d.tgt.ReadBatch(ctx, d.table, adapters.BatchOptions{
+		tb, err := d.tgt.ReadBatch(ctx, d.tgtTable, adapters.BatchOptions{
 			Limit: d.batchSize, PKCol: k.tgtKey, PKMin: cur, PKMax: end, PKMaxIncl: true,
 		})
 		if err != nil {
@@ -397,7 +398,7 @@ func (d *differ) byLookup(ctx context.Context, lookup adapters.RowLookup, srcSch
 				args[i][j] = lookupArg(r[c.name])
 			}
 		}
-		rows, err := lookup.LookupRows(ctx, d.table, keyCols, args)
+		rows, err := lookup.LookupRows(ctx, d.tgtTable, keyCols, args)
 		if err != nil {
 			return fmt.Errorf("look up target rows: %w", err)
 		}

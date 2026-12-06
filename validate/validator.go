@@ -377,7 +377,15 @@ func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table
 		}
 		state.ApplyPlanOverrides(srcSchema, plan)
 	}
-	tgtSchema, err := tgt.GetSchema(ctx, table)
+	// Renames (#106): the target's table and columns go by the names the
+	// migration gave them.
+	renames, err := rs.renamesFor(*srcSchema)
+	if err != nil {
+		res.Detail = err.Error()
+		return res, false
+	}
+	tgtTable := renames.Table(table)
+	tgtSchema, err := tgt.GetSchema(ctx, tgtTable)
 	if err != nil || len(tgtSchema.Columns) == 0 {
 		if err == nil {
 			err = fmt.Errorf("table not found")
@@ -386,7 +394,8 @@ func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table
 		return res, isTransient(err)
 	}
 
-	cols, problems := align(srcSchema, tgtSchema)
+	tgtSchema.Name = tgtTable
+	cols, problems := align(srcSchema, tgtSchema, renames.Columns(srcSchema.Name))
 	for i := range cols {
 		if t, ok := rules[cols[i].name]; ok {
 			cols[i].xform = t.Apply
@@ -409,7 +418,7 @@ func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table
 		res.Detail = fmt.Sprintf("count source rows: %v", err)
 		return res, isTransient(err)
 	}
-	tgtRows, err := tgt.GetRowCount(ctx, table)
+	tgtRows, err := tgt.GetRowCount(ctx, tgtTable)
 	if err != nil {
 		res.Detail = fmt.Sprintf("count target rows: %v", err)
 		return res, isTransient(err)
@@ -453,7 +462,7 @@ func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table
 		key, tgtKey, bounds = keyRanges(ctx, src, tgt, srcSchema, tgtSchema, cols, srcRows)
 	}
 	if bounds != nil {
-		srcErr, tgtErr = readSplit(ctx, split, table, key, tgtKey, bounds, srcSchema, cols, &srcFP, &tgtFP, planned, tr)
+		srcErr, tgtErr = readSplit(ctx, split, table, tgtTable, key, tgtKey, bounds, srcSchema, cols, &srcFP, &tgtFP, planned, tr)
 	} else {
 		srcErr, tgtErr = both(ctx,
 			func(ctx context.Context) error {
@@ -512,15 +521,27 @@ func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table
 // columns it left out and the value transforms it applied. A nil *reshape
 // changed nothing.
 type reshape struct {
-	exclude    map[string][]string
-	transforms map[string]map[string]string
+	exclude       map[string][]string
+	transforms    map[string]map[string]string
+	renameTables  map[string]string
+	renameColumns map[string]map[string]string
 }
 
 func newReshape(cfg adapters.TransferConfig) *reshape {
-	if len(cfg.ExcludeColumns) == 0 && len(cfg.Transforms) == 0 {
+	if len(cfg.ExcludeColumns) == 0 && len(cfg.Transforms) == 0 && len(cfg.RenameTables) == 0 && len(cfg.RenameColumns) == 0 {
 		return nil
 	}
-	return &reshape{exclude: cfg.ExcludeColumns, transforms: cfg.Transforms}
+	return &reshape{exclude: cfg.ExcludeColumns, transforms: cfg.Transforms,
+		renameTables: cfg.RenameTables, renameColumns: cfg.RenameColumns}
+}
+
+// renamesFor is the renames of table schema (its columns as the migration
+// copied them), nil for none.
+func (r *reshape) renamesFor(schema adapters.TableSchema) (*adapters.Renames, error) {
+	if r == nil {
+		return nil, nil
+	}
+	return adapters.RenamesForTable(r.renameTables, r.renameColumns, schema)
 }
 
 func (r *reshape) excluded() map[string][]string {
@@ -581,7 +602,7 @@ func rowDiff(ctx context.Context, src, tgt adapters.SourceAdapter, srcSchema, tg
 		unavailable(reason)
 		return
 	}
-	d := newDiffer(src, tgt, srcSchema.Name, cols, key, batchSize, sample)
+	d := newDiffer(src, tgt, srcSchema.Name, tgtSchema.Name, cols, key, batchSize, sample)
 
 	var note string
 	var err error
@@ -669,7 +690,9 @@ func joinNotes(notes ...string) string {
 // (exact match first, then case-insensitive, since some databases fold
 // identifier case). A column on only one side is a defect: the comparison
 // would otherwise pass while silently ignoring it.
-func align(src, tgt *adapters.TableSchema) ([]column, []string) {
+//
+// renamed maps source columns the migration renamed to their target names.
+func align(src, tgt *adapters.TableSchema, renamed map[string]string) ([]column, []string) {
 	exact := make(map[string]adapters.ColumnDef, len(tgt.Columns))
 	folded := make(map[string]adapters.ColumnDef, len(tgt.Columns))
 	for _, c := range tgt.Columns {
@@ -681,9 +704,13 @@ func align(src, tgt *adapters.TableSchema) ([]column, []string) {
 	var missing []string
 	matched := make(map[string]bool, len(tgt.Columns))
 	for _, sc := range src.Columns {
-		tc, ok := exact[sc.Name]
+		want := sc.Name
+		if to, ok := renamed[sc.Name]; ok {
+			want = to
+		}
+		tc, ok := exact[want]
 		if !ok {
-			tc, ok = folded[strings.ToLower(sc.Name)]
+			tc, ok = folded[strings.ToLower(want)]
 		}
 		if !ok {
 			missing = append(missing, sc.Name)

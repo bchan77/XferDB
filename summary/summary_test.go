@@ -42,7 +42,7 @@ func TestCompare(t *testing.T) {
 	})
 	// audit_log wasn't selected for this migration.
 	selected := map[string]bool{"customers": true, "orders": true}
-	got := byKind(Compare(src, tgt, selected))
+	got := byKind(Compare(src, tgt, selected, nil))
 
 	check := func(kind string, source, target *int, missing, notSelected int, missingNames []string) {
 		t.Helper()
@@ -80,7 +80,7 @@ func TestCompare(t *testing.T) {
 
 	// In summary order.
 	var kinds []string
-	for _, o := range Compare(src, tgt, selected) {
+	for _, o := range Compare(src, tgt, selected, nil) {
 		kinds = append(kinds, o.Kind)
 	}
 	want := []string{"table", "view", "primary_key", "index", "sequence", "function"}
@@ -91,7 +91,7 @@ func TestCompare(t *testing.T) {
 
 func TestCompareWithoutTarget(t *testing.T) {
 	src := inv(map[string][]string{adapters.KindTable: {"a", "b"}})
-	o := byKind(Compare(src, nil, nil))[adapters.KindTable]
+	o := byKind(Compare(src, nil, nil, nil))[adapters.KindTable]
 	if deref(o.Source) != 2 || o.Target != nil || o.Missing != 0 {
 		t.Errorf("got source %d target %v missing %d; a target not inventoried has nothing missing", deref(o.Source), o.Target, o.Missing)
 	}
@@ -102,7 +102,7 @@ func TestCompareCapsNames(t *testing.T) {
 	for i := 0; i < MaxNames+50; i++ {
 		many = append(many, fmt.Sprintf("f%04d", i))
 	}
-	o := byKind(Compare(inv(map[string][]string{adapters.KindFunction: many}), inv(map[string][]string{adapters.KindFunction: {}}), nil))[adapters.KindFunction]
+	o := byKind(Compare(inv(map[string][]string{adapters.KindFunction: many}), inv(map[string][]string{adapters.KindFunction: {}}), nil, nil))[adapters.KindFunction]
 	if deref(o.Source) != MaxNames+50 || o.Missing != MaxNames+50 {
 		t.Errorf("counts %d/%d, want both %d", deref(o.Source), o.Missing, MaxNames+50)
 	}
@@ -118,4 +118,18 @@ func deref(p *int) int {
 		return -1
 	}
 	return *p
+}
+
+// A renamed table (#106) and its objects are looked for under the new name.
+func TestCompareRenamed(t *testing.T) {
+	src := inv(map[string][]string{adapters.KindTable: {"users", "orders"}, adapters.KindIndex: {"users.users_email", "orders.orders_pkey"}})
+	tgt := inv(map[string][]string{adapters.KindTable: {"customers", "orders"}, adapters.KindIndex: {"customers.users_email", "orders.orders_pkey"}})
+	for _, o := range Compare(src, tgt, nil, map[string]string{"public.Users": "customers"}) {
+		if o.Missing != 0 {
+			t.Errorf("%s: missing %v", o.Kind, o.MissingNames)
+		}
+	}
+	if o := byKind(Compare(src, tgt, nil, nil))[adapters.KindTable]; o.Missing != 1 {
+		t.Errorf("without the rename, users should be missing: %+v", o)
+	}
 }

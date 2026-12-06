@@ -74,6 +74,19 @@ tables that did complete are still validated.`,
 				return fmt.Errorf("--where can't be used with --live: a live migration copies every row")
 			}
 		}
+		if cmd.Flags().Changed("rename-table") || cmd.Flags().Changed("rename-column") {
+			tables, _ := cmd.Flags().GetStringArray("rename-table")
+			if _, err := adapters.ParseRenameTables(tables); err != nil {
+				return err
+			}
+			cols, _ := cmd.Flags().GetStringArray("rename-column")
+			if _, err := adapters.ParseRenameColumns(cols); err != nil {
+				return err
+			}
+			if liveMode {
+				return fmt.Errorf("--rename-table and --rename-column can't be used with --live: a live migration keeps the source's names")
+			}
+		}
 		if cmd.Flags().Changed("transform") {
 			specs, _ := cmd.Flags().GetStringArray("transform")
 			if _, err := adapters.ParseTransformSpecs(specs); err != nil {
@@ -224,6 +237,8 @@ func init() {
 	migrateCmd.Flags().String("tables", "", "Comma-separated list of tables to migrate (e.g. orders,public.customers)")
 	migrateCmd.Flags().StringArray("where", nil, "Copy only the rows a condition matches, in the source's SQL (a MongoDB source: a query document, {\"status\": \"active\"}): \"table: condition\", or just the condition with a single --tables table; repeat for more tables (replaces the project's row_filters; not with --live)")
 	migrateCmd.Flags().StringArray("transform", nil, "Change a column's values on the way to the target: table.column=rule, rule one of sha256, null, default:<value> (a NULL becomes value), set:<value>; repeat for more columns (replaces the project's transforms; not with --live)")
+	migrateCmd.Flags().StringArray("rename-table", nil, "Give a table another name on the target: old=new (e.g. users=customers); repeat for more tables (replaces the project's rename_tables; not with --live)")
+	migrateCmd.Flags().StringArray("rename-column", nil, "Give a column another name on the target: table.column=new (the source's table name); repeat for more columns (replaces the project's rename_columns; not with --live)")
 	migrateCmd.Flags().String("exclude-columns", "", "Comma-separated table.column list of columns to leave out of this run, e.g. users.password_hash,users.ssn (replaces the project's exclude_columns; not with --live)")
 	migrateCmd.Flags().Bool("accurate-counts", false, "Use accurate row counts instead of estimates (slower for MongoDB but shows correct progress)")
 	migrateCmd.Flags().Bool("async-pipeline", false, "Overlap reading and writing for faster throughput (reads batch N+1 while writing batch N)")
@@ -548,6 +563,14 @@ func transferRequest(flags *pflag.FlagSet, loader *config.Loader) map[string]any
 	if flags.Changed("where") {
 		// Checked in RunE.
 		req["row_filters"], _ = whereFilters(flags)
+	}
+
+	// Checked in RunE. Either flag replaces both of the project's renames.
+	if flags.Changed("rename-table") || flags.Changed("rename-column") {
+		tables, _ := flags.GetStringArray("rename-table")
+		cols, _ := flags.GetStringArray("rename-column")
+		req["rename_tables"], _ = adapters.ParseRenameTables(tables)
+		req["rename_columns"], _ = adapters.ParseRenameColumns(cols)
 	}
 
 	if flags.Changed("transform") {

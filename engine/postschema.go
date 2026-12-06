@@ -28,6 +28,7 @@ type schemaJob struct {
 // then the foreign keys and check constraints.
 func (e *Engine) schemaJobs(tables []adapters.TableSchema) (indexes, constraints []schemaJob) {
 	for _, t := range tables {
+		t = e.renames.Schema(t)
 		table := t.Name
 		for _, ix := range t.Indexes {
 			ix := ix

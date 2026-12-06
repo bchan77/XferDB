@@ -116,6 +116,10 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 		// Transforms replaces the project's transforms for this run (#106);
 		// an empty object transforms none.
 		Transforms map[string]map[string]string `json:"transforms"`
+		// RenameTables and RenameColumns replace the project's renames for
+		// this run (#106); an empty object renames none.
+		RenameTables  map[string]string            `json:"rename_tables"`
+		RenameColumns map[string]map[string]string `json:"rename_columns"`
 		// Per-run validation overrides; the project's settings apply otherwise.
 		Validation       *string `json:"validation"`
 		ValidationLevel  *string `json:"validation_level"`
@@ -168,6 +172,12 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 	}
 	if overrides.Transforms != nil {
 		p.TransferConfig.Transforms = overrides.Transforms
+	}
+	if overrides.RenameTables != nil {
+		p.TransferConfig.RenameTables = overrides.RenameTables
+	}
+	if overrides.RenameColumns != nil {
+		p.TransferConfig.RenameColumns = overrides.RenameColumns
 	}
 	if overrides.Validation != nil {
 		p.TransferConfig.Validation = *overrides.Validation

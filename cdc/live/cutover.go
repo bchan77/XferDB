@@ -441,7 +441,7 @@ func (m *Manager) syncSequences(ctx context.Context, r *run, src cdc.ChangeSourc
 	} else {
 		srcAdapter = nil
 	}
-	idents, err := engine.ResetIdentities(ctx, srcAdapter, tgt, tables)
+	idents, err := engine.ResetIdentities(ctx, srcAdapter, tgt, tables, nil)
 	return n, idents, err
 }
 

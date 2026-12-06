@@ -5,6 +5,22 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Rename tables and columns on the way** (#106).
+  - **Setting it:** `xferdb migrate --rename-table users=customers --rename-column users.email=mail`
+    (repeat each flag as needed; names are the source's). In a project's transfer settings or a run's
+    request body, the keys are `rename_tables` (`{"users": "customers"}`) and `rename_columns`
+    (`{"users": {"email": "mail"}}`).
+  - **What follows the new names:** the target's tables, columns, primary keys, indexes, foreign keys
+    (both the referencing columns and the referenced table and columns) and CHECK expressions. Rows are
+    renamed as they are written, so it works for every source and target, MongoDB included.
+  - **Validation and the summary** pair each source table and column with its new name, so a renamed
+    table passes L2 and L3 and isn't reported missing. Progress and validation results keep the
+    source's table names.
+  - **Refused:** a name that matches no copied table or column (an excluded column counts as not
+    copied), an empty name, two tables or two columns of a table ending up with the same name, and
+    `--live`.
+  - **pg_dump:** a renamed PostgreSQL-to-PostgreSQL run builds its schema through the adapters
+    instead of pg_dump.
 - **Change values on the way** (#106). `xferdb migrate --transform users.email=sha256 --transform
   users.nick=default:anon` (repeat per column), or `transforms` (`{"users": {"email": "sha256"}}`) in a
   project's transfer settings or a run's request body. The rules:

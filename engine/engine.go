@@ -55,6 +55,13 @@ type Engine struct {
 	// (TransferConfig.Transforms, #106). Set before any table is copied and
 	// only read after.
 	transforms map[string]map[string]adapters.Transform
+
+	// renames gives tables and columns their target names
+	// (TransferConfig.RenameTables/RenameColumns, #106); nil renames
+	// nothing. Set before any table is copied and only read after. Every
+	// call to the target goes through it; the source, checkpoints and
+	// progress keep the source's names.
+	renames *adapters.Renames
 }
 
 // writeBatch writes a batch to the target, without the table's excluded
@@ -62,7 +69,8 @@ type Engine struct {
 func (e *Engine) writeBatch(ctx context.Context, table string, b *adapters.Batch) error {
 	adapters.DropColumns(b, e.excluded[table])
 	adapters.ApplyTransforms(b, e.transforms[table])
-	return e.target.WriteBatch(ctx, table, b)
+	e.renames.RenameBatch(b, table)
+	return e.target.WriteBatch(ctx, e.renames.Table(table), b)
 }
 
 // filterRows sets the source to read only the rows each table's filter
@@ -297,6 +305,14 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 	}
 
+	if len(cfg.RenameTables) > 0 || len(cfg.RenameColumns) > 0 {
+		r, err := adapters.NewRenames(cfg.RenameTables, cfg.RenameColumns, tables)
+		if err != nil {
+			return e.fail(ctx, err)
+		}
+		e.renames = r
+	}
+
 	if len(cfg.RowFilters) > 0 {
 		if err := e.filterRows(ctx, tables, cfg.RowFilters); err != nil {
 			return e.fail(ctx, err)
@@ -362,7 +378,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if !dataOnly && !cfg.Truncate {
 		e.emit(ProgressEvent{Kind: EventSchemaPhase, Timestamp: time.Now()})
 
-		if !resuming && adapters.PostgresFamily(e.project.SourceConfig.Type) && adapters.PostgresFamily(e.project.TargetConfig.Type) && len(relationalPlan) == 0 && len(cfg.ExcludeColumns) == 0 && len(cfg.Transforms) == 0 {
+		if !resuming && adapters.PostgresFamily(e.project.SourceConfig.Type) && adapters.PostgresFamily(e.project.TargetConfig.Type) && len(relationalPlan) == 0 && len(cfg.ExcludeColumns) == 0 && len(cfg.Transforms) == 0 && e.renames == nil {
 			ok, err := e.pgDumpPreData(ctx, e.project.SourceConfig, e.project.TargetConfig, cfg.RecreateSchema)
 			if err != nil {
 				return e.fail(ctx, fmt.Errorf("pg_dump pre-data: %w", err))
@@ -387,13 +403,14 @@ func (e *Engine) Run(ctx context.Context) error {
 				if e.live != nil && e.project.SourceConfig.Type == "mongodb" {
 					schema = nullableColumns(schema)
 				}
+				tgt := e.renames.Schema(schema)
 				if cfg.RecreateSchema && !(resuming && started[schema.Name]) {
-					if err := e.target.DropTable(ctx, schema.Name); err != nil {
-						return e.fail(ctx, fmt.Errorf("drop table %s: %w", schema.Name, err))
+					if err := e.target.DropTable(ctx, tgt.Name); err != nil {
+						return e.fail(ctx, fmt.Errorf("drop table %s: %w", tgt.Name, err))
 					}
 				}
-				if err := e.target.CreateTable(ctx, &schema); err != nil {
-					return e.fail(ctx, fmt.Errorf("create table %s: %w", schema.Name, err))
+				if err := e.target.CreateTable(ctx, &tgt); err != nil {
+					return e.fail(ctx, fmt.Errorf("create table %s: %w", tgt.Name, err))
 				}
 			}
 		}
@@ -438,8 +455,8 @@ func (e *Engine) Run(ctx context.Context) error {
 				// A table a resumed run already wrote to keeps its rows: its
 				// checkpoints count them.
 				if !doneSet[schema.Name] && !(resuming && started[schema.Name]) {
-					if err := e.target.TruncateTable(ctx, schema.Name); err != nil {
-						return e.fail(ctx, fmt.Errorf("truncate table %s: %w", schema.Name, err))
+					if err := e.target.TruncateTable(ctx, e.renames.Table(schema.Name)); err != nil {
+						return e.fail(ctx, fmt.Errorf("truncate table %s: %w", e.renames.Table(schema.Name), err))
 					}
 				}
 			}
@@ -586,7 +603,7 @@ func (e *Engine) Run(ctx context.Context) error {
 		for i, t := range tables {
 			names[i] = t.Name
 		}
-		n, err := ResetIdentities(ctx, e.source, e.target, names)
+		n, err := ResetIdentities(ctx, e.source, e.target, names, e.renames)
 		if err != nil {
 			return e.fail(ctx, err)
 		}
@@ -629,6 +646,7 @@ func (e *Engine) truncateDropsFKs(dataOnly bool) bool {
 func (e *Engine) dropForeignKeys(ctx context.Context, tables []adapters.TableSchema) error {
 	d := e.target.(adapters.ForeignKeyDropper)
 	for _, t := range tables {
+		t = e.renames.Schema(t)
 		if len(t.ForeignKeys) == 0 {
 			continue
 		}
