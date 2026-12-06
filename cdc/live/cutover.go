@@ -140,11 +140,11 @@ func (m *Manager) Cutover(ctx context.Context, id string, opts CutoverOptions) e
 	}
 	r.cutover = newCutoverStatus()
 	r.cutover.QuietSeconds = int(m.quietWait(opts) / time.Second)
-	cctx, cancel := context.WithCancel(context.Background())
+	cctx, cancel := context.WithCancelCause(context.Background())
 	r.cutoverCancel = cancel
 	r.mu.Unlock()
 	if err := m.DB.SetMigrationPhase(ctx, id, PhaseCutover); err != nil {
-		cancel()
+		cancel(nil)
 		return err
 	}
 	go m.runCutover(cctx, r, opts)
@@ -172,6 +172,10 @@ func (m *Manager) runCutover(ctx context.Context, r *run, opts CutoverOptions) {
 	log := m.log().With("migration_id", r.id)
 	log.Info("live.cutover_started", "ignore_writes", opts.IgnoreWrites, "quiet_wait", m.quietWait(opts))
 	fail := func(step string, err error) {
+		// Stopped by the migration failing (Manager.fail): say why.
+		if cause := context.Cause(ctx); ctx.Err() != nil && cause != nil && !errors.Is(cause, context.Canceled) {
+			err = cause
+		}
 		r.step(step, "failed", err.Error())
 		now := time.Now().UTC()
 		r.mu.Lock()
