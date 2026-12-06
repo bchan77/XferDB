@@ -27,6 +27,14 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A live migration from MongoDB or Oracle no longer fails when capture restarts after a long
+  run.** While capture wasn't running, even for a moment (a crash and its restart, a server
+  upgrade), XferDB checked whether the source still had the changes from where the stream
+  *began*, not from where capture resumes. Once the migration had run for longer than the
+  oplog window (or Oracle's redo retention), any capture restart failed it as lost. It now checks
+  from capture's queue and confirmed position. When a stream really is lost, the error names
+  the source's change log (`oplog from …`, `redo from …`) instead of PostgreSQL's replication
+  slot (#240).
 - **MongoDB: no more empty columns for the fields inside an object kept whole.** When a field holding
   an object is stored as one `jsonb` column (the analyzer's default) or skipped, its sub-fields no
   longer get target columns of their own. Their values were in the parent's column, so those columns
