@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,25 @@ func newPostgresChangeSource(ctx context.Context, cfg adapters.ConnectionConfig,
 	return postgres.NewChangeSource(ctx, cfg, stream)
 }
 
+// typeAliases are other names in common use for a registered type: libpq's
+// own URI scheme is postgresql://, and sqlite3 is SQLite's CLI and file
+// extension (#258). NormalizeType maps them onto the registered name.
+var typeAliases = map[string]string{
+	"postgresql": "postgres",
+	"sqlite3":    "sqlite",
+}
+
+// NormalizeType returns the registered adapter type for t: lower-cased, with
+// an alias replaced by the name it stands for. Unknown names are returned
+// lower-cased, for the caller to reject.
+func NormalizeType(t string) string {
+	t = strings.ToLower(t)
+	if canonical, ok := typeAliases[t]; ok {
+		return canonical
+	}
+	return t
+}
+
 // SupportsLive reports whether a source type can be live-migrated.
 func SupportsLive(sourceType string) bool {
 	_, ok := changeSourceFactories[sourceType]
@@ -79,7 +99,7 @@ func NewChangeSource(ctx context.Context, cfg adapters.ConnectionConfig, stream 
 
 // NewSource returns a SourceAdapter for the given adapter type string.
 func NewSource(adapterType string) (adapters.SourceAdapter, error) {
-	factory, ok := sourceFactories[adapterType]
+	factory, ok := sourceFactories[NormalizeType(adapterType)]
 	if !ok {
 		return nil, fmt.Errorf("unsupported source adapter %q (supported: %s)",
 			adapterType, supportedTypes())
@@ -89,7 +109,7 @@ func NewSource(adapterType string) (adapters.SourceAdapter, error) {
 
 // NewTarget returns a TargetAdapter for the given adapter type string.
 func NewTarget(adapterType string) (adapters.TargetAdapter, error) {
-	factory, ok := targetFactories[adapterType]
+	factory, ok := targetFactories[NormalizeType(adapterType)]
 	if !ok {
 		return nil, fmt.Errorf("unsupported target adapter %q (supported: %s)",
 			adapterType, supportedTypes())
@@ -101,7 +121,7 @@ func NewTarget(adapterType string) (adapters.TargetAdapter, error) {
 //
 // Supported formats:
 //
-//	postgres://user:pass@host:5432/dbname?sslmode=require
+//	postgres://user:pass@host:5432/dbname?sslmode=require (or postgresql://)
 //	yugabyte://user:pass@host:5433/dbname (YugabyteDB YSQL)
 //	mysql://user:pass@host:3306/dbname
 //	sqlite:///absolute/path/to/file.db
@@ -125,9 +145,10 @@ func ParseConnectionString(dsn string) (adapters.ConnectionConfig, error) {
 		return adapters.ConnectionConfig{}, fmt.Errorf("invalid connection string: %w", err)
 	}
 
-	scheme := strings.ToLower(u.Scheme)
+	scheme := NormalizeType(u.Scheme)
 	if _, ok := sourceFactories[scheme]; !ok {
-		return adapters.ConnectionConfig{}, fmt.Errorf("unknown scheme %q in connection string", scheme)
+		return adapters.ConnectionConfig{}, fmt.Errorf("unknown scheme %q in connection string (supported: %s)",
+			strings.ToLower(u.Scheme), supportedTypes())
 	}
 
 	cfg := adapters.ConnectionConfig{
@@ -194,16 +215,14 @@ func parseMongoDBConnectionString(dsn string) (adapters.ConnectionConfig, error)
 	return cfg, nil
 }
 
-// SupportedAdapters returns the registered adapter type names.
+// SupportedAdapters returns the registered adapter type names, sorted: an
+// error message listing them reads the same from one run to the next.
 func SupportedAdapters() []string {
-	seen := map[string]bool{}
-	var types []string
+	types := make([]string, 0, len(sourceFactories))
 	for k := range sourceFactories {
-		if !seen[k] {
-			seen[k] = true
-			types = append(types, k)
-		}
+		types = append(types, k)
 	}
+	sort.Strings(types)
 	return types
 }
 
@@ -225,7 +244,7 @@ func InferTypeFromDSN(dsn string) string {
 	if err != nil {
 		return ""
 	}
-	scheme := strings.ToLower(u.Scheme)
+	scheme := NormalizeType(u.Scheme)
 	if _, ok := sourceFactories[scheme]; ok {
 		return scheme
 	}

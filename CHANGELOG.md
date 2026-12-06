@@ -27,6 +27,12 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **`postgresql://` connection strings** are accepted, as are `type: postgresql` and `type: sqlite3`
+  in a config file; they were refused as an unknown scheme, or passed validation and then had no
+  adapter. A config-file DSN whose scheme XferDB doesn't know now fails when the config loads,
+  naming the scheme, instead of at preflight as `unsupported source adapter ""`. A project that
+  isn't on the server and can't be read from an invalid config file now says why, instead of only
+  "not found". The list of supported adapters in these errors is sorted (#258).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
