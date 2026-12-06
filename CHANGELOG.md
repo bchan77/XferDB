@@ -33,6 +33,12 @@ All notable changes to XferDB are documented here.
   project. So a run limited to some tables copied every table, with no message. They now fail
   with the file and the reason, as `xferdb config validate` does, and so does a `--config` path
   that doesn't exist. No config file at all is still fine (#260).
+- **`postgresql://` connection strings** are accepted, as are `type: postgresql` and `type: sqlite3`
+  in a config file; they were refused as an unknown scheme, or passed validation and then had no
+  adapter. A config-file DSN whose scheme XferDB doesn't know now fails when the config loads,
+  naming the scheme, instead of at preflight as `unsupported source adapter ""`. A project that
+  isn't on the server and can't be read from an invalid config file now says why, instead of only
+  "not found". The list of supported adapters in these errors is sorted (#258).
 - **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
   collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
   delete or key update by a numeric `_id` then made MySQL compare the column numerically and
