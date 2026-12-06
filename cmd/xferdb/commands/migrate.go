@@ -222,7 +222,7 @@ func init() {
 	migrateCmd.Flags().Int("batch-size", 0, "Rows per batch (overrides the project default; 0 = use project default)")
 	migrateCmd.Flags().Bool("bulk-copy", false, "Use the target's fast bulk-load path for writes — postgres: COPY, mysql: LOAD DATA LOCAL INFILE, sqlite: batched inserts (faster; combine with --truncate or --recreate-schema)")
 	migrateCmd.Flags().String("tables", "", "Comma-separated list of tables to migrate (e.g. orders,public.customers)")
-	migrateCmd.Flags().StringArray("where", nil, "Copy only the rows a condition matches, in the source's SQL: \"table: condition\", or just the condition with a single --tables table; repeat for more tables (replaces the project's row_filters; relational sources; not with --live)")
+	migrateCmd.Flags().StringArray("where", nil, "Copy only the rows a condition matches, in the source's SQL (a MongoDB source: a query document, {\"status\": \"active\"}): \"table: condition\", or just the condition with a single --tables table; repeat for more tables (replaces the project's row_filters; not with --live)")
 	migrateCmd.Flags().StringArray("transform", nil, "Change a column's values on the way to the target: table.column=rule, rule one of sha256, null, default:<value> (a NULL becomes value), set:<value>; repeat for more columns (replaces the project's transforms; not with --live)")
 	migrateCmd.Flags().String("exclude-columns", "", "Comma-separated table.column list of columns to leave out of this run, e.g. users.password_hash,users.ssn (replaces the project's exclude_columns; not with --live)")
 	migrateCmd.Flags().Bool("accurate-counts", false, "Use accurate row counts instead of estimates (slower for MongoDB but shows correct progress)")

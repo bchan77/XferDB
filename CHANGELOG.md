@@ -30,8 +30,9 @@ All notable changes to XferDB are documented here.
   the rows a SQL condition matches. The condition is in the source's own SQL and is applied wherever the
   table is read, so counts, the ETA, PK-range segments and validation all see the same rows. A
   semicolon, a comment or an unbalanced quote or parenthesis is refused, and each condition is checked
-  with a `COUNT(*)` before the copy. PostgreSQL, YugabyteDB, MySQL/MariaDB, Oracle and SQLite sources;
-  not MongoDB or live migrations yet.
+  with a `COUNT(*)` before the copy. PostgreSQL, YugabyteDB, MySQL/MariaDB, Oracle and SQLite sources.
+  A MongoDB source takes a query document in Extended JSON instead, such as
+  `--where 'orders: {"status": "active", "at": {"$gte": {"$date": "2024-01-01T00:00:00Z"}}}'`. Not live migrations.
 - **Leave columns out of a migration** (#106). `xferdb migrate --exclude-columns users.ssn,users.password_hash`,
   or `exclude_columns` (`{"users": ["ssn"]}`) in a project's transfer settings or a run's request body,
   copies a table without those columns: the target table is created without them, their values are
