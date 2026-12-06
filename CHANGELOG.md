@@ -27,6 +27,11 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **MongoDB: no more empty columns for the fields inside an object kept whole.** When a field holding
+  an object is stored as one `jsonb` column (the analyzer's default) or skipped, its sub-fields no
+  longer get target columns of their own. Their values were in the parent's column, so those columns
+  were NULL in every row. Only a flattened field's children become columns, at any depth. Live
+  migrations follow the same columns (#270).
 - **`--bulk-copy` of JSON to MySQL.** A table with a JSON column (a PostgreSQL `json`/`jsonb`,
   or a MySQL/MariaDB JSON) failed `--bulk-copy` to a MySQL target: "Cannot create a JSON value
   from a string with CHARACTER SET 'binary'". JSON columns are now loaded as text (#254).
