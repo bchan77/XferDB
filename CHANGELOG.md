@@ -32,6 +32,11 @@ All notable changes to XferDB are documented here.
   longer get target columns of their own. Their values were in the parent's column, so those columns
   were NULL in every row. Only a flattened field's children become columns, at any depth. Live
   migrations follow the same columns (#270).
+- **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
+  collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
+  delete or key update by a numeric `_id` then made MySQL compare the column numerically and
+  fail with "Truncated incorrect DOUBLE value", leaving the migration stuck in catch-up. An
+  integer key compared with a string column is now bound as text (#237).
 - **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
   LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
   "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with
