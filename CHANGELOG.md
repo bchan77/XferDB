@@ -30,6 +30,11 @@ All notable changes to XferDB are documented here.
 - **`--bulk-copy` of JSON to MySQL.** A table with a JSON column (a PostgreSQL `json`/`jsonb`,
   or a MySQL/MariaDB JSON) failed `--bulk-copy` to a MySQL target: "Cannot create a JSON value
   from a string with CHARACTER SET 'binary'". JSON columns are now loaded as text (#254).
+- **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
+  collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
+  delete or key update by a numeric `_id` then made MySQL compare the column numerically and
+  fail with "Truncated incorrect DOUBLE value", leaving the migration stuck in catch-up. An
+  integer key compared with a string column is now bound as text (#237).
 - **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
   LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
   "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with
