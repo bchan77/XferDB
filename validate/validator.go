@@ -189,6 +189,7 @@ type Session struct {
 	batchSize int
 	sample    int
 	plan      []state.SchemaPlanRow
+	exclude   map[string][]string
 	srcType   string
 	tgtType   string
 	progress  func(Progress)
@@ -251,7 +252,7 @@ func Open(ctx context.Context, req Request) (*Session, error) {
 	_, isMongo := src.(*mongo.Source)
 	return &Session{
 		src: src, tgt: tgt, isMongo: isMongo, level: level, batchSize: batchSize,
-		sample: req.Sample, plan: req.Plan, srcType: req.Project.SourceConfig.Type,
+		sample: req.Sample, plan: req.Plan, exclude: req.Project.TransferConfig.ExcludeColumns, srcType: req.Project.SourceConfig.Type,
 		tgtType:  req.Project.TargetConfig.Type,
 		progress: req.OnProgress,
 	}, nil
@@ -270,7 +271,7 @@ func (s *Session) Table(ctx context.Context, table string) (state.ValidationTabl
 	if s.pool != nil && s.srcType != "yugabyte" && s.tgtType != "yugabyte" {
 		split = func(ctx context.Context, parts []part) error { return s.pool.split(ctx, s, parts) }
 	}
-	res := validateTable(ctx, s.src, s.tgt, table, s.level, s.batchSize, s.sample, s.plan, s.isMongo, s.tgtType, tr, split)
+	res := validateTable(ctx, s.src, s.tgt, table, s.level, s.batchSize, s.sample, s.plan, s.exclude, s.isMongo, s.tgtType, tr, split)
 	if err := ctx.Err(); err != nil {
 		return state.ValidationTable{}, err
 	}
@@ -288,11 +289,11 @@ func (s *Session) Close() {
 // schema changed under a connection's cache (just after its indexes were
 // created) as SQLSTATE 40001, "schema version mismatch". The whole table is
 // validated again, as a fingerprint can't resume halfway.
-func validateTable(ctx context.Context, src, tgt adapters.SourceAdapter, table, level string, batchSize, sample int, plan []state.SchemaPlanRow, isMongo bool, targetType string, tr *tracker, split func(context.Context, []part) error) state.ValidationTable {
+func validateTable(ctx context.Context, src, tgt adapters.SourceAdapter, table, level string, batchSize, sample int, plan []state.SchemaPlanRow, exclude map[string][]string, isMongo bool, targetType string, tr *tracker, split func(context.Context, []part) error) state.ValidationTable {
 	var res state.ValidationTable
 	for attempt := 0; ; attempt++ {
 		var transient bool
-		res, transient = validateAttempt(ctx, src, tgt, table, level, batchSize, sample, plan, isMongo, targetType, tr, split)
+		res, transient = validateAttempt(ctx, src, tgt, table, level, batchSize, sample, plan, exclude, isMongo, targetType, tr, split)
 		if !transient || attempt >= len(retryDelays) {
 			return res
 		}
@@ -322,7 +323,7 @@ func isTransient(err error) bool {
 
 // split, when set, runs key-range parts of a large table on this and other
 // workers (see split.go); nil reads every table in one pass.
-func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table, level string, batchSize, sample int, plan []state.SchemaPlanRow, isMongo bool, targetType string, tr *tracker, split func(context.Context, []part) error) (res state.ValidationTable, transient bool) {
+func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table, level string, batchSize, sample int, plan []state.SchemaPlanRow, exclude map[string][]string, isMongo bool, targetType string, tr *tracker, split func(context.Context, []part) error) (res state.ValidationTable, transient bool) {
 	tr.step(StepCounting)
 	// LevelRun starts at what L1/L2 reach; L3 raises it only if it runs.
 	runLevel := level
@@ -335,6 +336,12 @@ func validateAttempt(ctx context.Context, src, tgt adapters.SourceAdapter, table
 	if err != nil {
 		res.Detail = fmt.Sprintf("read source schema: %v", err)
 		return res, isTransient(err)
+	}
+	// Columns the migration left out (#106) aren't on the target to compare.
+	// The migration refused a name that matched nothing; one the schema
+	// no longer has since is skipped here.
+	if drop, _ := adapters.ExcludedFor(exclude, *srcSchema); len(drop) > 0 {
+		*srcSchema = adapters.WithoutColumns(*srcSchema, drop)
 	}
 	// The source's own types, before the plan's overrides replace them: a
 	// narrowing override is converted by the target as it stores each value.

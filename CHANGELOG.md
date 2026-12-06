@@ -5,6 +5,14 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Leave columns out of a migration** (#106). `xferdb migrate --exclude-columns users.ssn,users.password_hash`,
+  or `exclude_columns` (`{"users": ["ssn"]}`) in a project's transfer settings or a run's request body,
+  copies a table without those columns: the target table is created without them, their values are
+  dropped from every batch before it is written, and validation doesn't compare them. Indexes,
+  foreign keys and CHECK constraints that use an excluded column are left out with it. A primary key
+  column can't be excluded, and a table or column name that matches nothing fails the run before it
+  copies anything. The target table is made without the columns only when XferDB creates it, so run
+  with `--recreate-schema` when the list changes. Not available for live migrations yet.
 - **Migration summary.** When a migration ends, XferDB compares the source and target object by
   object: schemas, tables, views, materialized views, primary keys, indexes, foreign keys,
   checks, triggers, sequences, functions, procedures, packages, types, extensions, events and

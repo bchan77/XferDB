@@ -79,6 +79,8 @@ func TestTransferRequest(t *testing.T) {
 			with(map[string]any{"accurate_counts": true})},
 		{"tables", []string{"--tables", " orders, public.customers ,"},
 			with(map[string]any{"tables": []string{"orders", "public.customers"}})},
+		{"exclude columns", []string{"--exclude-columns", "users.ssn, users.password_hash,public.orders.note"},
+			with(map[string]any{"exclude_columns": map[string][]string{"users": {"ssn", "password_hash"}, "public.orders": {"note"}}})},
 		{"schema mode and bulk copy", []string{"--truncate", "--bulk-copy"},
 			map[string]any{"recreate_schema": false, "truncate": true, "bulk_copy": true}},
 	}

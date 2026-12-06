@@ -404,6 +404,9 @@ xferdb migrate --batch-size 50000
 xferdb migrate --tables orders,customers
 xferdb migrate --tables public.orders,public.customers
 
+# Leave columns out (table.column, comma-separated); the target table is made without them
+xferdb migrate --recreate-schema --exclude-columns users.password_hash,users.ssn
+
 # Validation (default: after the migration, at L2)
 xferdb migrate --validation per_table        # validate each table as soon as it is copied
 xferdb migrate --validation-level L3 --validation-sample 10
@@ -475,6 +478,7 @@ xferdb list
 | Recreate schema | `xferdb migrate --recreate-schema` | Drops and recreates target tables, then loads. Use when source schema has changed. |
 | Bulk copy | `xferdb migrate --bulk-copy` | Uses each target's fast bulk-load path (postgres: `COPY`, mysql: `LOAD DATA LOCAL INFILE`, sqlite: batched inserts) for maximum write throughput. Combine with `--truncate` or `--recreate-schema`. |
 | Selective tables | `xferdb migrate --tables t1,t2` | Only migrate the named tables; all others are skipped. Supports `schema.table` notation. |
+| Exclude columns | `xferdb migrate --exclude-columns users.ssn,users.password_hash` | Leaves the named columns out: the target table is created without them, their values are never written, and validation doesn't compare them. Indexes, foreign keys and CHECK constraints that use one are left out too (the summary lists them as missing). A primary key column can't be excluded, and a name that matches no table or column fails the run before it copies. Saved per project as `transfer_config.exclude_columns` (`{"users": ["ssn"]}`); the flag replaces it for one run. Not with `--live`. The target table is only made without the columns when XferDB creates it: run with `--recreate-schema` whenever the list changes. An excluded column an existing target table still has keeps its old values (new rows get NULL), and validation fails the table with "columns only in target". |
 | Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. |
 | Async pipeline | `xferdb migrate --async-pipeline` | Decouples reading and writing with buffered channels. Readers fetch the next batch while writers flush the previous one. Combine with `--bulk-copy` for best throughput. |
 | Accurate counts | `xferdb migrate --accurate-counts` | Use exact MongoDB `CountDocuments` instead of `EstimatedDocumentCount`. Slower but gives accurate row totals and ETA. |
@@ -870,6 +874,7 @@ go build -o xferdb ./cmd/xferdb
 - [x] Per-table live progress display with read/write rates
 - [x] Live resource monitoring (goroutines, heap, CPU%)
 - [x] Selective table migration (`--tables`)
+- [x] Column exclusion (`--exclude-columns`, #106)
 - [x] Structured server logging (`--log-file`, `--log-level`)
 - [x] MongoDB source adapter with schema inference
 - [x] Async pipeline mode (`--async-pipeline`)

@@ -178,7 +178,7 @@ func (e *Engine) transferTableHashRanges(ctx context.Context, schema adapters.Ta
 				}
 				t1 := time.Now()
 				if batch.Size > 0 {
-					if err := e.target.WriteBatch(workerCtx, table, batch); err != nil {
+					if err := e.writeBatch(workerCtx, table, batch); err != nil {
 						fail(fmt.Errorf("write hash range [%d, %d) of %s: %w", lo, hi, table, err))
 						return
 					}

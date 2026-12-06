@@ -282,6 +282,10 @@ func (h *ValidationsHandler) StartValidation(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	p.TransferConfig.TableWorkers = h.onDemandWorkers(r.Context(), migrationID, p)
+	// The columns that migration left out, not the project's current list.
+	if cfg, ok, err := h.DB.GetRunConfig(r.Context(), migrationID); err == nil && ok {
+		p.TransferConfig.ExcludeColumns = cfg.ExcludeColumns
+	}
 
 	v, err := h.start(r.Context(), migrationID, p, level, sample, body.Tables)
 	if errors.Is(err, errValidationBusy) {

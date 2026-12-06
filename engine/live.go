@@ -83,6 +83,10 @@ func CheckLive(cfg adapters.TransferConfig) error {
 		// XferDB must create the target schema itself, to hold back the
 		// constraints replay could break until it is safe to add them.
 		return errors.New("a live migration creates the target schema: data_only and truncate can't be used (recreate_schema can)")
+	case len(cfg.ExcludeColumns) > 0:
+		// Streamed changes carry every column; leaving some out is for
+		// snapshot migrations for now.
+		return errors.New("a live migration copies every column: exclude_columns can't be used")
 	}
 	return nil
 }
@@ -147,7 +151,7 @@ func (e *Engine) transferTableKeyset(ctx context.Context, sourceSchema adapters.
 			break
 		}
 		t1 := time.Now()
-		if err := e.target.WriteBatch(ctx, table, batch); err != nil {
+		if err := e.writeBatch(ctx, table, batch); err != nil {
 			return fmt.Errorf("write batch %s: %w", table, err)
 		}
 		writeDur := time.Since(t1)
@@ -209,7 +213,7 @@ func stageSchema(tables []adapters.TableSchema, stage SchemaStage) []adapters.Ta
 // nativeSchemaFor reports whether a run of project uses pg_dump for the
 // target schema, as Run decides it.
 func nativeSchemaFor(project *adapters.Project, plan []state.SchemaPlanRow) bool {
-	if !adapters.PostgresFamily(project.SourceConfig.Type) || !adapters.PostgresFamily(project.TargetConfig.Type) || len(plan) > 0 || !hasPgTools() {
+	if !adapters.PostgresFamily(project.SourceConfig.Type) || !adapters.PostgresFamily(project.TargetConfig.Type) || len(plan) > 0 || len(project.TransferConfig.ExcludeColumns) > 0 || !hasPgTools() {
 		return false
 	}
 	_, ok := pgDumpSchemaArgs(project.SourceConfig, project.TargetConfig)

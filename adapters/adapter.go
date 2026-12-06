@@ -45,6 +45,10 @@ type TransferConfig struct {
 	BulkCopy       bool        `json:"bulk_copy" yaml:"bulk_copy"`             // use COPY protocol instead of INSERT; requires target table to be empty
 	AccurateCounts bool        `json:"accurate_counts" yaml:"accurate_counts"` // use accurate row counts (slower for MongoDB)
 	AsyncPipeline  bool        `json:"async_pipeline" yaml:"async_pipeline"`   // overlap read/write for faster throughput
+	// ExcludeColumns names, per table, columns the migration leaves out
+	// (#106): the target table is made without them and their values are
+	// never written. A primary key column can't be excluded. See exclude.go.
+	ExcludeColumns map[string][]string `json:"exclude_columns,omitempty" yaml:"exclude_columns"`
 
 	// Validation decides when a finished migration is validated on its own:
 	// "after" (the default when empty) or "off". ValidationLevel is the check

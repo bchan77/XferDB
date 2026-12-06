@@ -58,6 +58,14 @@ tables that did complete are still validated.`,
 				return fmt.Errorf("--recreate-schema and --truncate are mutually exclusive")
 			}
 		}
+		if raw, _ := cmd.Flags().GetString("exclude-columns"); raw != "" {
+			if _, err := adapters.ParseExcludeColumns(strings.Split(raw, ",")); err != nil {
+				return err
+			}
+			if liveMode {
+				return fmt.Errorf("--exclude-columns can't be used with --live: a live migration copies every column")
+			}
+		}
 		if skipValidation {
 			if cmd.Flags().Changed("validation") && validationMode != validate.ModeOff {
 				return fmt.Errorf("--skip-validation conflicts with --validation %s", validationMode)
@@ -197,6 +205,7 @@ func init() {
 	migrateCmd.Flags().Int("batch-size", 0, "Rows per batch (overrides the project default; 0 = use project default)")
 	migrateCmd.Flags().Bool("bulk-copy", false, "Use the target's fast bulk-load path for writes — postgres: COPY, mysql: LOAD DATA LOCAL INFILE, sqlite: batched inserts (faster; combine with --truncate or --recreate-schema)")
 	migrateCmd.Flags().String("tables", "", "Comma-separated list of tables to migrate (e.g. orders,public.customers)")
+	migrateCmd.Flags().String("exclude-columns", "", "Comma-separated table.column list of columns to leave out of this run, e.g. users.password_hash,users.ssn (replaces the project's exclude_columns; not with --live)")
 	migrateCmd.Flags().Bool("accurate-counts", false, "Use accurate row counts instead of estimates (slower for MongoDB but shows correct progress)")
 	migrateCmd.Flags().Bool("async-pipeline", false, "Overlap reading and writing for faster throughput (reads batch N+1 while writing batch N)")
 	migrateCmd.Flags().Bool("history", false, "Show recorded stats history for the latest migration")
@@ -508,6 +517,13 @@ func transferRequest(flags *pflag.FlagSet, loader *config.Loader) map[string]any
 		}
 	} else if set.Tables {
 		req["tables"] = resolved.Tables
+	}
+
+	if flags.Changed("exclude-columns") {
+		raw, _ := flags.GetString("exclude-columns")
+		// Checked in RunE.
+		ex, _ := adapters.ParseExcludeColumns(strings.Split(raw, ","))
+		req["exclude_columns"] = ex
 	}
 
 	// Per run, always sent.
