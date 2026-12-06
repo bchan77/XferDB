@@ -27,6 +27,12 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **A config file that can't be loaded now stops `migrate` and `project create`.** They read
+  their defaults (`defaults.tables`, batch size, workers, bulk copy) from the file, but dropped
+  a file that failed to load: a YAML error, an invalid value, or an unset `${VAR}` in any
+  project. So a run limited to some tables copied every table, with no message. They now fail
+  with the file and the reason, as `xferdb config validate` does, and so does a `--config` path
+  that doesn't exist. No config file at all is still fine (#260).
 - **`postgresql://` connection strings** are accepted, as are `type: postgresql` and `type: sqlite3`
   in a config file; they were refused as an unknown scheme, or passed validation and then had no
   adapter. A config-file DSN whose scheme XferDB doesn't know now fails when the config loads,
