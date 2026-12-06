@@ -428,7 +428,7 @@ func (t *Target) upsertTx(ctx context.Context, tx *sql.Tx, table string, records
 		for i, rec := range chunk {
 			rowPlaceholders[i] = ph
 			for _, col := range cols {
-				allVals = append(allVals, rec[col])
+				allVals = append(allVals, mysqlValue(rec[col]))
 			}
 		}
 
@@ -489,10 +489,7 @@ func (t *Target) writeBatchLoadData(ctx context.Context, table string, batch *ad
 	mysql.RegisterReaderHandler(handlerName, func() io.Reader { return bytes.NewReader(buf.Bytes()) })
 	defer mysql.DeregisterReaderHandler(handlerName)
 
-	quotedCols := make([]string, len(cols))
-	for i, c := range cols {
-		quotedCols[i] = quote(c)
-	}
+	quotedCols, set := loadDataColumns(schema.Columns)
 
 	// CHARACTER SET binary tells the server not to validate/transcode the
 	// input against the connection's charset (utf8mb4 by default), which
@@ -500,13 +497,57 @@ func (t *Target) writeBatchLoadData(ctx context.Context, table string, batch *ad
 	// invalid multi-byte sequences. Plain text columns round-trip unaffected
 	// since their bytes are copied through as-is.
 	query := fmt.Sprintf(
-		`LOAD DATA LOCAL INFILE 'Reader::%s' REPLACE INTO TABLE %s CHARACTER SET binary FIELDS TERMINATED BY '\t' ESCAPED BY '\\' LINES TERMINATED BY '\n' (%s)`,
-		handlerName, quote(table), strings.Join(quotedCols, ", "),
+		`LOAD DATA LOCAL INFILE 'Reader::%s' REPLACE INTO TABLE %s CHARACTER SET binary FIELDS TERMINATED BY '\t' ESCAPED BY '\\' LINES TERMINATED BY '\n' (%s)%s`,
+		handlerName, quote(table), strings.Join(quotedCols, ", "), set,
 	)
 	if _, err := t.db.ExecContext(ctx, query); err != nil {
 		return fmt.Errorf("load data into %s: %w", table, err)
 	}
 	return nil
+}
+
+// loadDataColumns is LOAD DATA's column list, and its SET clause ("" when
+// none). The file is read as CHARACTER SET binary, so that BLOB/VARBINARY
+// values aren't checked as utf8mb4, but MySQL builds no JSON value from a
+// binary string (3144): a JSON column is read into a variable and set from
+// it converted to text (#254). cols may be the source's schema (CreateTable
+// caches it), so the type checked is the one the column gets here.
+func loadDataColumns(cols []adapters.ColumnDef) ([]string, string) {
+	list := make([]string, len(cols))
+	var sets []string
+	for i, c := range cols {
+		if strings.EqualFold(mapTypeToMySQL(c.Type), "json") {
+			v := fmt.Sprintf("@xferdb_c%d", i)
+			list[i] = v
+			sets = append(sets, fmt.Sprintf("%s = CONVERT(%s USING utf8mb4)", quote(c.Name), v))
+			continue
+		}
+		list[i] = quote(c.Name)
+	}
+	if len(sets) == 0 {
+		return list, ""
+	}
+	return list, " SET " + strings.Join(sets, ", ")
+}
+
+// timeOfDayLayout is how a time of day is written to a TIME column.
+const timeOfDayLayout = "15:04:05.999999"
+
+// isTimeOfDay reports whether t is a time of day rather than a timestamp:
+// lib/pq returns a PostgreSQL time on 0000-01-01, which go-sql-driver/mysql
+// refuses ("year is not in the range [1, 9999]: 0"), and no DATETIME or
+// TIMESTAMP is in year 0 (#252).
+func isTimeOfDay(t time.Time) bool {
+	return t.Year() == 0
+}
+
+// mysqlValue converts a record value for an INSERT argument: a time of day
+// becomes its TIME text.
+func mysqlValue(v interface{}) interface{} {
+	if t, ok := v.(time.Time); ok && isTimeOfDay(t) {
+		return t.Format(timeOfDayLayout)
+	}
+	return v
 }
 
 // writeLoadDataField appends v's LOAD DATA text representation to buf,
@@ -528,7 +569,11 @@ func writeLoadDataField(buf *bytes.Buffer, v interface{}) {
 	case string:
 		s = x
 	case time.Time:
-		s = x.Format("2006-01-02 15:04:05.999999")
+		if isTimeOfDay(x) {
+			s = x.Format(timeOfDayLayout)
+		} else {
+			s = x.Format("2006-01-02 15:04:05.999999")
+		}
 	case bool:
 		if x {
 			s = "1"

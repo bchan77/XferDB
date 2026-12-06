@@ -107,7 +107,9 @@ func (s *ChangeSource) SetPlan(plan []state.SchemaPlanRow) error {
 		if row.IsPK {
 			s.keyCols[c] = append(s.keyCols[c], row.PgColumn)
 		}
-		if row.Strategy != "skip" && row.Strategy != "flatten" {
+	}
+	for c, rows := range s.plan {
+		for _, row := range columnRows(rows) {
 			s.columns[c] = append(s.columns[c], row.PgColumn)
 		}
 	}
