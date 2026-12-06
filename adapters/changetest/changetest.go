@@ -161,6 +161,8 @@ func Run(t *testing.T, target adapters.TargetAdapter, read func(table string) ma
 	})
 	want("bulk delete", map[string]string{"5/c": "five"})
 
+	mixedKeys(t, ctx, target, ap)
+
 	if err := ap.ClearChangeState(ctx, stream); err != nil {
 		t.Fatal(err)
 	}
@@ -176,4 +178,52 @@ func sorted(m map[string]string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// mixedKeys: a text key column whose values arrive as strings or numbers, as
+// a MongoDB _id of mixed types does (a number stays int64 for a text column).
+// A key bound as a number must still match the text stored for it: MySQL
+// compares a string column with a number numerically and, in strict mode,
+// fails a DELETE or UPDATE on the first stored value that isn't one (#237).
+func mixedKeys(t *testing.T, ctx context.Context, target adapters.TargetAdapter, ap adapters.ChangeApplier) {
+	t.Helper()
+	table := fmt.Sprintf("xferdb_changetest_mixed_%d", time.Now().UnixNano())
+	if err := target.CreateTable(ctx, &adapters.TableSchema{Name: table, Columns: []adapters.ColumnDef{
+		{Name: "_id", Type: "text", PrimaryKey: true},
+		{Name: "v", Type: "bigint", Nullable: true},
+	}}); err != nil {
+		t.Fatalf("create table: %v", err)
+	}
+	defer target.DropTable(ctx, table) //nolint:errcheck
+	tx, err := ap.BeginChanges(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err := tx.Upsert(ctx, table, []map[string]interface{}{
+		{"_id": "6b1463dae11951a64f245171", "v": int64(1)},
+		{"_id": int64(7), "v": int64(2)},
+		{"_id": int64(8), "v": int64(3)},
+		{"_id": "x9", "v": int64(4)},
+	}); err != nil {
+		t.Fatalf("upsert: %v", err)
+	}
+	if err := tx.Delete(ctx, table, []map[string]interface{}{{"_id": int64(7)}}); err != nil {
+		t.Fatalf("delete by a numeric key: %v", err)
+	}
+	n, err := tx.Update(ctx, table, []adapters.RowUpdate{{Key: map[string]interface{}{"_id": int64(8)}, Set: map[string]interface{}{"v": int64(30)}}})
+	if err != nil || n != 1 {
+		t.Fatalf("update by a numeric key: found %d, %v", n, err)
+	}
+	for _, c := range []struct {
+		id   interface{}
+		want bool
+	}{{"6b1463dae11951a64f245171", true}, {int64(7), false}, {int64(8), true}, {"8", true}, {"x9", true}} {
+		if got, err := tx.Exists(ctx, table, map[string]interface{}{"_id": c.id}); err != nil || got != c.want {
+			t.Fatalf("Exists(%v) = %v, %v; want %v", c.id, got, err, c.want)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit: %v", err)
+	}
 }

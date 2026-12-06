@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -147,5 +148,45 @@ func TestYugabyteType(t *testing.T) {
 	}
 	if !SupportsLive("yugabyte") {
 		t.Fatal("live from yugabyte should be supported")
+	}
+}
+
+// #258: postgresql:// and the sqlite3 type name are aliases, and the list of
+// supported types reads the same every time.
+func TestPostgresqlSchemeAndTypeAliases(t *testing.T) {
+	cfg, err := ParseConnectionString("postgresql://u:p@db:5432/app?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Type != "postgres" || cfg.Host != "db" || cfg.Port != 5432 || cfg.Database != "app" || cfg.SSLMode != "disable" {
+		t.Fatalf("cfg = %+v", cfg)
+	}
+	if got := InferTypeFromDSN("PostgreSQL://u@db/app"); got != "postgres" {
+		t.Errorf("InferTypeFromDSN = %q", got)
+	}
+	if cfg, err := ParseConnectionString("sqlite3:///tmp/x.db"); err != nil || cfg.Type != "sqlite" || cfg.DSN != "/tmp/x.db" {
+		t.Errorf("sqlite3: cfg = %+v, err = %v", cfg, err)
+	}
+	for _, typ := range []string{"postgresql", "sqlite3", "Postgres"} {
+		if _, err := NewSource(typ); err != nil {
+			t.Errorf("NewSource(%q): %v", typ, err)
+		}
+		if _, err := NewTarget(typ); err != nil {
+			t.Errorf("NewTarget(%q): %v", typ, err)
+		}
+	}
+}
+
+func TestUnsupportedErrorsListTypesInOrder(t *testing.T) {
+	want := "mongodb, mysql, oracle, postgres, sqlite, yugabyte"
+	for i := 0; i < 20; i++ {
+		_, err := NewSource("nope")
+		if err == nil || !strings.Contains(err.Error(), "(supported: "+want+")") {
+			t.Fatalf("err = %v", err)
+		}
+	}
+	_, err := ParseConnectionString("postgress://u@db/app")
+	if err == nil || !strings.Contains(err.Error(), `unknown scheme "postgress"`) || !strings.Contains(err.Error(), want) {
+		t.Fatalf("err = %v", err)
 	}
 }

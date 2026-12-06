@@ -11,6 +11,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,8 +45,9 @@ import (
 // sharded cluster users is sharded by a hashed _id and things by a range of
 // v split over the shards, so its events carry the shard key too and the
 // writer's replaces move documents between shards. The targets are a SQLite
-// file, and a new database on XFERDB_TEST_MONGO_PG (a postgres:// URL) and
-// on XFERDB_TEST_YB when they are set.
+// file, and a new database on XFERDB_TEST_MONGO_PG (a postgres:// URL), on
+// XFERDB_TEST_MONGO_MYSQL (a mysql:// URL of a login that can create
+// databases) and on XFERDB_TEST_YB when they are set.
 func TestLiveMigrationMongo(t *testing.T) {
 	ran := false
 	for _, src := range []struct {
@@ -105,6 +107,40 @@ func liveMongoTargets(t *testing.T, uri string, sharded bool) {
 			})
 		})
 	}
+	t.Run("mysql", func(t *testing.T) { liveMongoMySQL(t, uri, sharded) })
+}
+
+// liveMongoMySQL runs the live migration into a new database on
+// XFERDB_TEST_MONGO_MYSQL: documents go through MySQL's type mapping and its
+// ON DUPLICATE KEY UPDATE / delete path (#188).
+func liveMongoMySQL(t *testing.T, uri string, sharded bool) {
+	base := os.Getenv("XFERDB_TEST_MONGO_MYSQL")
+	if base == "" {
+		t.Skip("XFERDB_TEST_MONGO_MYSQL not set")
+	}
+	native := func(db string) string {
+		u, err := url.Parse(base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pw, _ := u.User.Password()
+		return fmt.Sprintf("%s:%s@tcp(%s)/%s", u.User.Username(), pw, u.Host, db)
+	}
+	admin, err := sql.Open("mysql", native(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { admin.Close() })
+	name := fmt.Sprintf("xferdb_mlive_%d", time.Now().UnixNano())
+	mustExecDB(t, admin, `CREATE DATABASE `+name)
+	t.Cleanup(func() { admin.Exec(`DROP DATABASE IF EXISTS ` + name) })
+	runLiveMongo(t, uri, sharded, map[string]any{"type": "mysql", "dsn": withDB(base, name)}, func(t *testing.T) *sql.DB {
+		db, err := sql.Open("mysql", native(name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	})
 }
 
 // sqlDSNOf is dsn as lib/pq takes it: a yugabyte:// URL as postgres://.
@@ -472,7 +508,18 @@ func mongoWriter(t *testing.T, users, things *mongo.Collection, client *mongo.Cl
 					}
 				case k == 7:
 					if id := pick(things); id != nil {
-						_, err = things.ReplaceOne(ctx, bson.D{{Key: "_id", Value: id}}, bson.D{{Key: "v", Value: next}, {Key: "label", Value: "replaced"}})
+						// A replace changes v, the sharded things' shard key:
+						// before MongoDB 7.1 that needs the whole shard key in
+						// the filter, so match the current v too (a concurrent
+						// writer's change just makes it match nothing).
+						var cur struct {
+							V int `bson:"v"`
+						}
+						if err = things.FindOne(ctx, bson.D{{Key: "_id", Value: id}}).Decode(&cur); err == nil {
+							_, err = things.ReplaceOne(ctx, bson.D{{Key: "_id", Value: id}, {Key: "v", Value: cur.V}}, bson.D{{Key: "v", Value: next}, {Key: "label", Value: "replaced"}})
+						} else if errors.Is(err, mongo.ErrNoDocuments) {
+							err = nil
+						}
 					}
 				case k == 8:
 					if id := pick(things); id != nil {
