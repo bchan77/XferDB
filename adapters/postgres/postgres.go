@@ -498,6 +498,8 @@ func mapTypeToPostgres(srcType string) string {
 		return "smallint"
 	case "bit(1)":
 		return "boolean"
+	case "inet4", "inet6": // MariaDB's (#100)
+		return "inet"
 	}
 
 	// Pattern-based mappings
@@ -517,6 +519,11 @@ func mapTypeToPostgres(srcType string) string {
 	// reports on any DATETIME declared with it.
 	if rest, ok := strings.CutPrefix(lower, "datetime("); ok {
 		return "timestamp(" + rest
+	}
+	// year(4) → smallint: MariaDB (and MySQL 5.7) report YEAR with its
+	// display width (#100).
+	if strings.HasPrefix(lower, "year(") {
+		return "smallint"
 	}
 	// tinyint(n) where n != 1 → smallint
 	if strings.HasPrefix(lower, "tinyint(") {

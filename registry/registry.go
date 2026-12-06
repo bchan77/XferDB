@@ -27,6 +27,7 @@ var sourceFactories = map[string]func() adapters.SourceAdapter{
 	"postgres": postgres.NewSource,
 	"yugabyte": postgres.NewSource,
 	"mysql":    mysql.NewSource,
+	"mariadb":  mysql.NewSource, // the mysql adapter, MariaDB flavour (#100)
 	"sqlite":   sqlite.NewSource,
 	"mongodb":  mongoadapter.NewSource,
 	"oracle":   oracle.NewSource, // a source only (#190)
@@ -36,6 +37,7 @@ var targetFactories = map[string]func() adapters.TargetAdapter{
 	"postgres": postgres.NewTarget,
 	"yugabyte": postgres.NewTarget,
 	"mysql":    mysql.NewTarget,
+	"mariadb":  mysql.NewTarget,
 	"sqlite":   sqlite.NewTarget,
 	// MongoDB is source-only for this feature; no mongo target adapter planned
 }
@@ -104,6 +106,7 @@ func NewTarget(adapterType string) (adapters.TargetAdapter, error) {
 //	postgres://user:pass@host:5432/dbname?sslmode=require
 //	yugabyte://user:pass@host:5433/dbname (YugabyteDB YSQL)
 //	mysql://user:pass@host:3306/dbname
+//	mariadb://user:pass@host:3306/dbname
 //	sqlite:///absolute/path/to/file.db
 //	mongodb://user:pass@host:27017/dbname?replicaSet=rs0&authSource=admin
 //	mongodb+srv://user:pass@cluster.example.net/dbname
