@@ -27,6 +27,12 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **Unsigned integers from MySQL to PostgreSQL.** A MySQL table with an unsigned integer column
+  failed `CREATE TABLE` on a PostgreSQL or YugabyteDB target (`syntax error at or near
+  "unsigned"`). Each unsigned integer now maps to the next wider type, so its largest value fits:
+  `tinyint unsigned` to `smallint`, `smallint`/`mediumint unsigned` to `integer`, `int unsigned`
+  to `bigint`, `bigint unsigned` to `numeric(20)`. Unsigned `decimal`, `float` and `double` map as
+  their signed type (#249).
 - **Reruns into a target that already has foreign keys now work.** With *recreate schema*, MySQL
   refused to drop a table another table's foreign key references; with *truncate*, MySQL and
   PostgreSQL both refused to empty it, and rows copied before their parent rows were refused.
