@@ -881,13 +881,13 @@ func sqlString(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") 
 // decode: written before the table's definition changed, it was mined
 // after, and the online dictionary only knows the table as it is now.
 // Which rows it changed is unknown, so the stream can't go on.
-var errUndecodable = errors.New("LogMiner can't decode changes made before the table's definition changed")
+var errUndecodable = cdc.Permanent(errors.New("LogMiner can't decode changes made before the table's definition changed"))
 
 // errUnsupported is a committed change LogMiner reports as UNSUPPORTED
 // (operation 255): it can't decode the table's redo at all, typically for
 // a column type it doesn't support (native JSON on 23ai). Which rows
 // changed is unknown, so the stream can't go on.
-var errUnsupported = errors.New("LogMiner can't decode changes to this table")
+var errUnsupported = cdc.Permanent(errors.New("LogMiner can't decode changes to this table"))
 
 // unsupportedError names the table and LogMiner's reason.
 func unsupportedError(table, reason string) error {
