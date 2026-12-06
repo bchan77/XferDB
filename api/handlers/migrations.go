@@ -110,6 +110,9 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 		// ExcludeColumns replaces the project's exclude_columns for this
 		// run (#106); an empty object excludes none.
 		ExcludeColumns map[string][]string `json:"exclude_columns"`
+		// RowFilters replaces the project's row_filters for this run (#106);
+		// an empty object filters none.
+		RowFilters map[string]string `json:"row_filters"`
 		// Per-run validation overrides; the project's settings apply otherwise.
 		Validation       *string `json:"validation"`
 		ValidationLevel  *string `json:"validation_level"`
@@ -156,6 +159,9 @@ func (h *MigrationsHandler) StartMigration(w http.ResponseWriter, r *http.Reques
 	}
 	if overrides.ExcludeColumns != nil {
 		p.TransferConfig.ExcludeColumns = overrides.ExcludeColumns
+	}
+	if overrides.RowFilters != nil {
+		p.TransferConfig.RowFilters = overrides.RowFilters
 	}
 	if overrides.Validation != nil {
 		p.TransferConfig.Validation = *overrides.Validation

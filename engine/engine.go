@@ -59,6 +59,33 @@ func (e *Engine) writeBatch(ctx context.Context, table string, b *adapters.Batch
 	return e.target.WriteBatch(ctx, table, b)
 }
 
+// filterRows sets the source to read only the rows each table's filter
+// matches (#106). A filter naming no selected table fails the run, and so
+// does a condition the source refuses: each is tried with a COUNT first.
+func (e *Engine) filterRows(ctx context.Context, tables []adapters.TableSchema, filters map[string]string) error {
+	f, err := adapters.NewRowFilters(filters)
+	if err != nil {
+		return err
+	}
+	if unknown := f.Unknown(tables); len(unknown) > 0 {
+		return fmt.Errorf("row_filters: tables not found in this migration: %s", strings.Join(unknown, ", "))
+	}
+	rf, ok := e.source.(adapters.RowFilterSource)
+	if !ok {
+		return fmt.Errorf("row_filters: a %s source can't filter rows", e.project.SourceConfig.Type)
+	}
+	rf.SetRowFilters(f)
+	for _, t := range tables {
+		if f.For(t.Name) == "" {
+			continue
+		}
+		if _, err := e.source.GetRowCount(ctx, t.Name); err != nil {
+			return fmt.Errorf("row filter for %s: %w", t.Name, err)
+		}
+	}
+	return nil
+}
+
 // excludeColumns leaves the columns cfg excludes out of tables' schemas,
 // with the indexes, foreign keys and checks that use them, and records them
 // for writeBatch. A name that matches no selected table or no column is an
@@ -210,6 +237,12 @@ func (e *Engine) Run(ctx context.Context) error {
 		// A copy: allTables' schemas are left whole.
 		tables = append([]adapters.TableSchema(nil), tables...)
 		if err := e.excludeColumns(tables, cfg.ExcludeColumns); err != nil {
+			return e.fail(ctx, err)
+		}
+	}
+
+	if len(cfg.RowFilters) > 0 {
+		if err := e.filterRows(ctx, tables, cfg.RowFilters); err != nil {
 			return e.fail(ctx, err)
 		}
 	}

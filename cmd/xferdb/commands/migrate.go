@@ -66,6 +66,14 @@ tables that did complete are still validated.`,
 				return fmt.Errorf("--exclude-columns can't be used with --live: a live migration copies every column")
 			}
 		}
+		if cmd.Flags().Changed("where") {
+			if _, err := whereFilters(cmd.Flags()); err != nil {
+				return err
+			}
+			if liveMode {
+				return fmt.Errorf("--where can't be used with --live: a live migration copies every row")
+			}
+		}
 		if skipValidation {
 			if cmd.Flags().Changed("validation") && validationMode != validate.ModeOff {
 				return fmt.Errorf("--skip-validation conflicts with --validation %s", validationMode)
@@ -205,6 +213,7 @@ func init() {
 	migrateCmd.Flags().Int("batch-size", 0, "Rows per batch (overrides the project default; 0 = use project default)")
 	migrateCmd.Flags().Bool("bulk-copy", false, "Use the target's fast bulk-load path for writes — postgres: COPY, mysql: LOAD DATA LOCAL INFILE, sqlite: batched inserts (faster; combine with --truncate or --recreate-schema)")
 	migrateCmd.Flags().String("tables", "", "Comma-separated list of tables to migrate (e.g. orders,public.customers)")
+	migrateCmd.Flags().StringArray("where", nil, "Copy only the rows a condition matches, in the source's SQL: \"table: condition\", or just the condition with a single --tables table; repeat for more tables (replaces the project's row_filters; relational sources; not with --live)")
 	migrateCmd.Flags().String("exclude-columns", "", "Comma-separated table.column list of columns to leave out of this run, e.g. users.password_hash,users.ssn (replaces the project's exclude_columns; not with --live)")
 	migrateCmd.Flags().Bool("accurate-counts", false, "Use accurate row counts instead of estimates (slower for MongoDB but shows correct progress)")
 	migrateCmd.Flags().Bool("async-pipeline", false, "Overlap reading and writing for faster throughput (reads batch N+1 while writing batch N)")
@@ -526,6 +535,11 @@ func transferRequest(flags *pflag.FlagSet, loader *config.Loader) map[string]any
 		req["exclude_columns"] = ex
 	}
 
+	if flags.Changed("where") {
+		// Checked in RunE.
+		req["row_filters"], _ = whereFilters(flags)
+	}
+
 	// Per run, always sent.
 	req["recreate_schema"], _ = flags.GetBool("recreate-schema")
 	req["truncate"], _ = flags.GetBool("truncate")
@@ -535,6 +549,26 @@ func transferRequest(flags *pflag.FlagSet, loader *config.Loader) map[string]any
 		req["bulk_copy"] = resolved.BulkCopy
 	}
 	return req
+}
+
+// whereFilters reads the --where flags into row_filters.
+func whereFilters(flags *pflag.FlagSet) (map[string]string, error) {
+	specs, _ := flags.GetStringArray("where")
+	raw, _ := flags.GetString("tables")
+	var tables []string
+	for _, t := range strings.Split(raw, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			tables = append(tables, t)
+		}
+	}
+	f, err := adapters.ParseRowFilters(specs, tables)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := adapters.NewRowFilters(f); err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // startMigration POSTs to create a new migration with the given request body

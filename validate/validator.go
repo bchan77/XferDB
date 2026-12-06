@@ -224,6 +224,20 @@ func Open(ctx context.Context, req Request) (*Session, error) {
 		return nil, fmt.Errorf("connect source: %w", err)
 	}
 
+	// The rows the migration copied: those its row filters matched (#106).
+	if rows := req.Project.TransferConfig.RowFilters; len(rows) > 0 {
+		f, err := adapters.NewRowFilters(rows)
+		rf, ok := src.(adapters.RowFilterSource)
+		if err == nil && !ok {
+			err = fmt.Errorf("a %s source can't filter rows", req.Project.SourceConfig.Type)
+		}
+		if err != nil {
+			src.Close()
+			return nil, fmt.Errorf("row filters: %w", err)
+		}
+		rf.SetRowFilters(f)
+	}
+
 	if mongoSrc, ok := src.(*mongo.Source); ok {
 		if len(req.Plan) == 0 {
 			src.Close()

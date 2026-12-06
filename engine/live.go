@@ -87,6 +87,8 @@ func CheckLive(cfg adapters.TransferConfig) error {
 		// Streamed changes carry every column; leaving some out is for
 		// snapshot migrations for now.
 		return errors.New("a live migration copies every column: exclude_columns can't be used")
+	case len(cfg.RowFilters) > 0:
+		return errors.New("a live migration copies every row: row_filters can't be used")
 	}
 	return nil
 }

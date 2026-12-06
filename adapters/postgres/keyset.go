@@ -54,7 +54,7 @@ func (s *Source) MaxKey(ctx context.Context, table string) ([]string, error) {
 		ptrs[i] = &key[i]
 	}
 	err = s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT %s FROM %s ORDER BY %s LIMIT 1`,
-		strings.Join(texts, ", "), qualify(table), strings.Join(desc, ", "))).Scan(ptrs...)
+		strings.Join(texts, ", "), s.rel(table), strings.Join(desc, ", "))).Scan(ptrs...)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -110,7 +110,7 @@ func (s *Source) readKeyset(ctx context.Context, table string, opts adapters.Bat
 		}
 	}
 	query := fmt.Sprintf(`SELECT *, %s FROM %s WHERE %s ORDER BY %s LIMIT %d`,
-		strings.Join(texts, ", "), qualify(table), strings.Join(conds, " AND "), strings.Join(quoted, ", "), opts.Limit)
+		strings.Join(texts, ", "), s.rel(table), strings.Join(conds, " AND "), strings.Join(quoted, ", "), opts.Limit)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read batch from %s: %w", table, err)

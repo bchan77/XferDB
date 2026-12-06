@@ -49,6 +49,10 @@ type TransferConfig struct {
 	// (#106): the target table is made without them and their values are
 	// never written. A primary key column can't be excluded. See exclude.go.
 	ExcludeColumns map[string][]string `json:"exclude_columns,omitempty" yaml:"exclude_columns"`
+	// RowFilters gives, per table, a SQL condition in the source's dialect
+	// (#106): only the rows it matches are copied and validated. Relational
+	// sources only. See rowfilter.go.
+	RowFilters map[string]string `json:"row_filters,omitempty" yaml:"row_filters"`
 
 	// Validation decides when a finished migration is validated on its own:
 	// "after" (the default when empty) or "off". ValidationLevel is the check
