@@ -27,6 +27,9 @@ All notable changes to XferDB are documented here.
   being ignored.
 
 ### Fixed
+- **`--bulk-copy` of JSON to MySQL.** A table with a JSON column (a PostgreSQL `json`/`jsonb`,
+  or a MySQL/MariaDB JSON) failed `--bulk-copy` to a MySQL target: "Cannot create a JSON value
+  from a string with CHARACTER SET 'binary'". JSON columns are now loaded as text (#254).
 - **PostgreSQL `time` to MySQL.** Copying a PostgreSQL or YugabyteDB `time` column to a MySQL
   or MariaDB target failed every row with "year is not in the range [1, 9999]: 0". With
   `--bulk-copy` it was written as a datetime. A time of day is now written as `TIME` text (#252).

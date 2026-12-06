@@ -489,10 +489,7 @@ func (t *Target) writeBatchLoadData(ctx context.Context, table string, batch *ad
 	mysql.RegisterReaderHandler(handlerName, func() io.Reader { return bytes.NewReader(buf.Bytes()) })
 	defer mysql.DeregisterReaderHandler(handlerName)
 
-	quotedCols := make([]string, len(cols))
-	for i, c := range cols {
-		quotedCols[i] = quote(c)
-	}
+	quotedCols, set := loadDataColumns(schema.Columns)
 
 	// CHARACTER SET binary tells the server not to validate/transcode the
 	// input against the connection's charset (utf8mb4 by default), which
@@ -500,13 +497,37 @@ func (t *Target) writeBatchLoadData(ctx context.Context, table string, batch *ad
 	// invalid multi-byte sequences. Plain text columns round-trip unaffected
 	// since their bytes are copied through as-is.
 	query := fmt.Sprintf(
-		`LOAD DATA LOCAL INFILE 'Reader::%s' REPLACE INTO TABLE %s CHARACTER SET binary FIELDS TERMINATED BY '\t' ESCAPED BY '\\' LINES TERMINATED BY '\n' (%s)`,
-		handlerName, quote(table), strings.Join(quotedCols, ", "),
+		`LOAD DATA LOCAL INFILE 'Reader::%s' REPLACE INTO TABLE %s CHARACTER SET binary FIELDS TERMINATED BY '\t' ESCAPED BY '\\' LINES TERMINATED BY '\n' (%s)%s`,
+		handlerName, quote(table), strings.Join(quotedCols, ", "), set,
 	)
 	if _, err := t.db.ExecContext(ctx, query); err != nil {
 		return fmt.Errorf("load data into %s: %w", table, err)
 	}
 	return nil
+}
+
+// loadDataColumns is LOAD DATA's column list, and its SET clause ("" when
+// none). The file is read as CHARACTER SET binary, so that BLOB/VARBINARY
+// values aren't checked as utf8mb4, but MySQL builds no JSON value from a
+// binary string (3144): a JSON column is read into a variable and set from
+// it converted to text (#254). cols may be the source's schema (CreateTable
+// caches it), so the type checked is the one the column gets here.
+func loadDataColumns(cols []adapters.ColumnDef) ([]string, string) {
+	list := make([]string, len(cols))
+	var sets []string
+	for i, c := range cols {
+		if strings.EqualFold(mapTypeToMySQL(c.Type), "json") {
+			v := fmt.Sprintf("@xferdb_c%d", i)
+			list[i] = v
+			sets = append(sets, fmt.Sprintf("%s = CONVERT(%s USING utf8mb4)", quote(c.Name), v))
+			continue
+		}
+		list[i] = quote(c.Name)
+	}
+	if len(sets) == 0 {
+		return list, ""
+	}
+	return list, " SET " + strings.Join(sets, ", ")
 }
 
 // timeOfDayLayout is how a time of day is written to a TIME column.
