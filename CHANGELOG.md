@@ -33,6 +33,11 @@ All notable changes to XferDB are documented here.
   `tinyint unsigned` to `smallint`, `smallint`/`mediumint unsigned` to `integer`, `int unsigned`
   to `bigint`, `bigint unsigned` to `numeric(20)`. Unsigned `decimal`, `float` and `double` map as
   their signed type (#249).
+- **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
+  collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
+  delete or key update by a numeric `_id` then made MySQL compare the column numerically and
+  fail with "Truncated incorrect DOUBLE value", leaving the migration stuck in catch-up. An
+  integer key compared with a string column is now bound as text (#237).
 - **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
   LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
   "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with
