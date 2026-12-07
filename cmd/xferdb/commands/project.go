@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/adapters/iam"
 	"gitea.homelab.local/nextdevops/XferDB/config"
 	"gitea.homelab.local/nextdevops/XferDB/registry"
 	"github.com/spf13/cobra"
@@ -48,18 +49,34 @@ var projectCreateCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("parse --source: %w", err)
 		}
+		if mining, _ := cmd.Flags().GetString("source-mining"); mining != "" {
+			if srcCfg.Type != "oracle" {
+				return fmt.Errorf("--source-mining is for an Oracle source")
+			}
+			if !strings.HasPrefix(strings.ToLower(mining), "oracle://") {
+				return fmt.Errorf("--source-mining: want oracle://C##USER:password@host:1521/CDB_SERVICE")
+			}
+			srcCfg.MiningDSN = mining
+		}
 		tgtCfg, err := registry.ParseConnectionString(tgtDSN)
 		if err != nil {
 			return fmt.Errorf("parse --target: %w", err)
+		}
+		if err := applyAuthFlags(cmd, "source", &srcCfg); err != nil {
+			return err
+		}
+		if err := applyAuthFlags(cmd, "target", &tgtCfg); err != nil {
+			return err
 		}
 
 		// batch-size/table-workers: CLI flag wins if the user passed it; otherwise
 		// fall back through env var / config file defaults before the built-in floor.
 		builtIn := adapters.TransferConfig{BatchSize: 1000, TableWorkers: 1}
-		resolved := builtIn
-		if loader, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-			resolved = config.ResolveTransferConfig(loader, builtIn)
+		loader, err := loadSettings()
+		if err != nil {
+			return err
 		}
+		resolved := config.ResolveTransferConfig(loader, builtIn)
 		if cmd.Flags().Changed("batch-size") {
 			resolved.BatchSize = batchSize
 		}
@@ -84,9 +101,25 @@ func init() {
 	projectCreateCmd.Flags().StringP("name", "n", "", "Project name")
 	projectCreateCmd.Flags().String("source", "", "Source database DSN (postgres://, yugabyte://, mysql://, sqlite://, mongodb://, oracle://user:pw@host:1521/SERVICE[?schema=NAME])")
 	projectCreateCmd.Flags().String("target", "", "Target database DSN")
+	projectCreateCmd.Flags().String("source-mining", "", "Oracle live migration: LogMiner connection to the root container as a common user, oracle://C##USER:pw@host:1521/CDB_SERVICE (Oracle 19c, where a pluggable database can't run LogMiner); host and port default to --source's")
 	projectCreateCmd.Flags().StringP("description", "d", "", "Project description")
 	projectCreateCmd.Flags().Int("batch-size", 1000, "Rows per batch (higher = faster, more memory)")
 	projectCreateCmd.Flags().Int("table-workers", 1, "Default number of tables to migrate concurrently")
+	for _, side := range []string{"source", "target"} {
+		projectCreateCmd.Flags().String(side+"-auth", "", "How the "+side+" login is authenticated: password (default) or aws_iam (AWS RDS/Aurora IAM, PostgreSQL and MySQL: a token signed with this server's AWS credentials; leave the password out of the DSN)")
+		projectCreateCmd.Flags().String(side+"-aws-region", "", "AWS region for --"+side+"-auth aws_iam (default: the region an RDS endpoint names, else AWS_REGION)")
+	}
+}
+
+// applyAuthFlags sets cfg's auth method from --<side>-auth and
+// --<side>-aws-region.
+func applyAuthFlags(cmd *cobra.Command, side string, cfg *adapters.ConnectionConfig) error {
+	cfg.AuthMethod, _ = cmd.Flags().GetString(side + "-auth")
+	cfg.AWSRegion, _ = cmd.Flags().GetString(side + "-aws-region")
+	if err := iam.Check(*cfg); err != nil {
+		return fmt.Errorf("--%s: %w", side, err)
+	}
+	return nil
 }
 
 // createProject POSTs a new project to the API and returns its ID.

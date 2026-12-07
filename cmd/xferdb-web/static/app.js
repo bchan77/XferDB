@@ -23,7 +23,7 @@ const STRATEGIES = ['direct', 'as_jsonb', 'flatten', 'skip'];
 const ACTIVE_STATUSES = ['pending', 'in_progress', 'paused'];
 
 function typesForDialect(type) {
-  if (type === 'mysql') return MYSQL_TYPES;
+  if (isMySQLFamily(type)) return MYSQL_TYPES;
   if (type === 'sqlite') return SQLITE_TYPES;
   return PG_TYPES;
 }
@@ -60,6 +60,11 @@ function isPgFamily(type) {
   return type === 'postgres' || type === 'yugabyte';
 }
 
+// isMySQLFamily: MySQL and MariaDB, which runs the mysql adapter (#100).
+function isMySQLFamily(type) {
+  return type === 'mysql' || type === 'mariadb';
+}
+
 // liveSourceType: the source types a live migration can stream from
 // (registry.SupportsLive on the server; MongoDB since #179, Oracle #195).
 function liveSourceType(type) {
@@ -67,12 +72,12 @@ function liveSourceType(type) {
 }
 
 function defaultPort(type) {
-  return { mysql: '3306', yugabyte: '5433', oracle: '1521', mongodb: '27017' }[type] || '5432';
+  return { mysql: '3306', mariadb: '3306', yugabyte: '5433', oracle: '1521', mongodb: '27017' }[type] || '5432';
 }
 
 function connTypeOptions(isTarget, selected) {
   // Oracle is a source only (#190).
-  const types = isTarget ? ['postgres', 'yugabyte', 'mysql', 'sqlite'] : ['postgres', 'yugabyte', 'mysql', 'sqlite', 'mongodb', 'oracle'];
+  const types = isTarget ? ['postgres', 'yugabyte', 'mysql', 'mariadb', 'sqlite'] : ['postgres', 'yugabyte', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'oracle'];
   return types.map((t) => `<option value="${t}" ${t === selected ? 'selected' : ''}>${t}</option>`).join('');
 }
 
@@ -212,6 +217,22 @@ function mongoFieldsHTML(prefix, cfg) {
   `;
 }
 
+// Database types an AWS IAM login (auth_method aws_iam) is offered for.
+const iamTypes = ['postgres', 'mysql'];
+
+// wireAuth shows the AWS region and hides the password while the
+// Authentication select is on AWS IAM.
+function wireAuth(container, prefix) {
+  const sel = container.querySelector(`#${prefix}-auth`);
+  if (!sel) return;
+  const sync = () => {
+    const iam = sel.value === 'aws_iam';
+    for (const id of ['awsregion-wrap', 'awshint']) container.querySelector(`#${prefix}-${id}`).hidden = !iam;
+    container.querySelector(`#${prefix}-password-wrap`).hidden = iam;
+  };
+  sel.addEventListener('change', sync);
+}
+
 function subFieldsHTML(prefix, type, cfg, isTarget) {
   cfg = cfg || {};
   if (type === 'sqlite') {
@@ -225,14 +246,31 @@ function subFieldsHTML(prefix, type, cfg, isTarget) {
   // Server and login first, then the database: once those are filled in,
   // "Load databases" lists the server's databases to pick from.
   const hasPassword = !!cfg.password;
+  const iamOK = iamTypes.includes(type);
+  const awsIAM = iamOK && cfg.auth_method === 'aws_iam';
   return `
     <div class="field-row">
       <div><label>Host</label><input type="text" id="${prefix}-host" value="${esc(cfg.host || '')}" placeholder="localhost"></div>
       <div><label>Port</label><input type="number" id="${prefix}-port" value="${cfg.port || ''}" placeholder="${defaultPort(type)}"></div>
     </div>
+    ${iamOK ? `
+    <div class="field-row">
+      <div>
+        <label>Authentication</label>
+        <select id="${prefix}-auth">
+          <option value="" ${!awsIAM ? 'selected' : ''}>Password</option>
+          <option value="aws_iam" ${awsIAM ? 'selected' : ''}>AWS IAM (RDS / Aurora)</option>
+        </select>
+      </div>
+      <div id="${prefix}-awsregion-wrap" ${awsIAM ? '' : 'hidden'}>
+        <label>AWS region</label>
+        <input type="text" id="${prefix}-awsregion" value="${esc(cfg.aws_region || '')}" placeholder="from the RDS endpoint">
+      </div>
+    </div>
+    <div class="hint" id="${prefix}-awshint" ${awsIAM ? '' : 'hidden'}>Signs each login with the AWS credentials the XferDB server runs with (environment, profile, or instance/pod role); they need <code>rds-db:connect</code> for this user.</div>` : ''}
     <div class="field-row">
       <div><label>Username</label><input type="text" id="${prefix}-username" value="${esc(cfg.username || '')}"></div>
-      <div>
+      <div id="${prefix}-password-wrap" ${awsIAM ? 'hidden' : ''}>
         <label>Password</label>
         <input type="password" id="${prefix}-password" placeholder="${hasPassword ? 'leave blank to keep current password' : ''}">
       </div>
@@ -305,9 +343,29 @@ function oracleFieldsHTML(prefix, cfg) {
         ${schemaPickerHTML(prefix, cfg.schema, "the login's own schema")}
         <div class="hint">The schema (user) whose tables are migrated. Upper-case table and column names arrive in lower case.</div>
       </div>
-      <div></div>
+      <div>
+        <label>Mining connection ${betaBadge()}</label>
+        <input type="text" id="${prefix}-miningdsn" value="" autocomplete="off"
+          placeholder="${cfg.mining_dsn ? 'set: leave blank to keep it' : 'oracle://C##USER:password@host:1521/CDB_SERVICE'}">
+        ${cfg.mining_dsn ? `<div class="checkbox-row"><input type="checkbox" id="${prefix}-miningclear"><label for="${prefix}-miningclear">Remove the mining connection</label></div>` : ''}
+        <div class="hint">Live migration only, for Oracle 19c, where a pluggable database can't run LogMiner: a common user (C##…) in the root container (CDB$ROOT). Host and port default to the ones above.</div>
+      </div>
     </div>
   `;
+}
+
+// oracleMining: an Oracle source's mining connection (#196). The stored one
+// isn't shown back (it holds a password): leaving the box blank leaves
+// mining_dsn out of the request, which keeps it; the checkbox sends "" to
+// remove it.
+function oracleMining(type, prefix) {
+  if (type !== 'oracle') return {};
+  const box = document.getElementById(`${prefix}-miningdsn`);
+  if (!box) return {};
+  const clear = document.getElementById(`${prefix}-miningclear`);
+  if (clear && clear.checked) return { mining_dsn: '' };
+  const v = box.value.trim();
+  return v ? { mining_dsn: v } : {};
 }
 
 // schemaPickerHTML: the Schema text box with a "Load schemas" button, which
@@ -464,6 +522,7 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
   typeSel.addEventListener('change', () => {
     container.querySelector(`#${prefix}-sub`).innerHTML = subFieldsHTML(prefix, typeSel.value, {}, isTarget);
     wireDbPicker(container, prefix, container.read, opts);
+    wireAuth(container, prefix);
     wireSchemaPicker(container, prefix, container.read, opts);
   });
   container.read = () => {
@@ -497,19 +556,24 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
       const dsn = buildMongoURI(host, port, username, password, database, tls);
       return { type: t, dsn, host, port, database, username, password, ssl_mode: tls ? 'require' : '' };
     }
+    const authMethod = iamTypes.includes(t) ? g(`${prefix}-auth`) : '';
     return {
       type: t,
       host: g(`${prefix}-host`).trim(),
       port: parseInt(g(`${prefix}-port`), 10) || 0,
       database: g(`${prefix}-database`).trim(),
       username: g(`${prefix}-username`).trim(),
-      password: g(`${prefix}-password`),
+      password: authMethod ? '' : g(`${prefix}-password`),
+      auth_method: authMethod,
+      aws_region: authMethod ? g(`${prefix}-awsregion`).trim() : '',
       ssl_mode: g(`${prefix}-sslmode`) || '',
       schema: isPgFamily(t) || t === 'oracle' ? g(`${prefix}-schema`).trim() : '',
       dsn: '',
+      ...oracleMining(t, prefix),
     };
   };
   wireDbPicker(container, prefix, container.read, opts);
+  wireAuth(container, prefix);
   wireSchemaPicker(container, prefix, container.read, opts);
 }
 
@@ -673,22 +737,6 @@ async function renderProjectCreate() {
   mountConnEditor(srcEditor, 'src', { type: 'postgres' }, false);
   mountConnEditor(tgtEditor, 'tgt', { type: 'postgres' }, true);
 
-  // Disable segment workers for MongoDB sources
-  function updateSegmentState() {
-    const srcType = document.getElementById('src-type').value;
-    const segmentInput = document.getElementById('p-segment');
-    const segmentHint = document.getElementById('p-segment-hint');
-    if (srcType === 'mongodb') {
-      segmentInput.disabled = true;
-      segmentInput.value = '0';
-      segmentHint.textContent = 'Not supported for MongoDB sources';
-    } else {
-      segmentInput.disabled = false;
-      segmentHint.textContent = 'Workers per table (0 = disabled)';
-    }
-  }
-  document.getElementById('src-type').addEventListener('change', updateSegmentState);
-
   document.getElementById('createBtn').addEventListener('click', async () => {
     const name = document.getElementById('p-name').value.trim();
     const errEl = document.getElementById('createErr');
@@ -750,9 +798,11 @@ function connSummaryHTML(cfg) {
     if (cfg.port) rows.push(['Port', cfg.port]);
     if (cfg.database) rows.push(['Database', cfg.database]);
     if (cfg.username) rows.push(['Username', cfg.username]);
-    rows.push(['Password', cfg.password ? '•'.repeat(10) : '(none set)']);
+    if (cfg.auth_method === 'aws_iam') rows.push(['Authentication', `AWS IAM${cfg.aws_region ? ` (${cfg.aws_region})` : ''}`]);
+    else rows.push(['Password', cfg.password ? '•'.repeat(10) : '(none set)']);
     if (cfg.ssl_mode) rows.push(['SSL mode', cfg.ssl_mode]);
     if (isPgFamily(cfg.type)) rows.push(['Schema', cfg.schema || '(all schemas)']);
+    if (cfg.type === 'oracle' && cfg.mining_dsn) rows.push(['Mining connection', redactMongoURI(cfg.mining_dsn)]);
   }
   return `<table class="kv">${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>`;
 }
@@ -2340,6 +2390,41 @@ const LIVE_PHASES = [
   ['cutover', 'Cutover'],
 ];
 
+// estimateCardHTML renders POST /projects/:id/estimate (#104): totals, the
+// duration range and what it was timed by, warnings, and the largest tables.
+// Row counts from statistics are approximate and marked "~".
+function estimateCardHTML(e) {
+  const d = e.estimated_duration_seconds;
+  let duration = 'unknown';
+  if (d) duration = d.min === d.max ? `about ${fmtDuration(d.min)}` : `${fmtDuration(d.min)} – ${fmtDuration(d.max)}`;
+  const size = fmtBytes(e.total_bytes) + (e.bytes_partial ? ' <span class="hint">(some tables\' size unknown)</span>' : '');
+  const warnings = (e.warnings || []).map(w => `
+    <div style="margin:4px 0;font-size:13px;"><span class="badge warn">${esc(w.type.replace(/_/g, ' '))}</span> <span class="mono">${esc(w.table)}</span> ${esc(w.message)}</div>`).join('');
+  const tables = e.table_details || [];
+  const shown = tables.slice(0, 10);
+  const rows = shown.map(t => `
+    <tr><td class="mono">${esc(t.name)}</td>
+      <td class="num">${t.rows_from === 'statistics' ? '~' : ''}${esc(fmtInt(t.rows))}</td>
+      <td class="num">${t.bytes != null ? esc(fmtBytes(t.bytes)) : '–'}</td>
+      <td>${t.has_primary_key ? 'yes' : '<span class="badge warn">no</span>'}</td></tr>`).join('');
+  return `
+    <div class="card" id="estimateCard" style="margin-bottom:12px;">
+      <strong>Estimate</strong>
+      <table class="kv" style="margin-top:8px;">
+        <tr><td>Tables</td><td>${esc(fmtInt(e.tables))}</td></tr>
+        <tr><td>Rows</td><td>${esc(fmtInt(e.total_rows))}</td></tr>
+        <tr><td>Size</td><td>${size}</td></tr>
+        <tr><td>Duration</td><td><strong>${esc(duration)}</strong>${e.duration_note ? `<div class="hint">${esc(e.duration_note)}</div>` : ''}</td></tr>
+      </table>
+      ${warnings ? `<div style="margin-top:8px;">${warnings}</div>` : ''}
+      ${rows ? `
+      <details class="advanced" style="margin-top:8px;">
+        <summary>Largest tables${tables.length > shown.length ? ` (${shown.length} of ${tables.length})` : ''}</summary>
+        <table class="schema-steps summary-objects" style="margin-top:6px;"><tr><th>Table</th><th class="num">Rows</th><th class="num">Size</th><th>Primary key</th></tr>${rows}</table>
+      </details>` : ''}
+    </div>`;
+}
+
 function fmtBytes(n) {
   n = n || 0;
   if (n < 1024) return `${n} B`;
@@ -2402,7 +2487,8 @@ function liveStatusHTML(mig) {
       <div class="stat-box" data-stat="lag-bytes"><div class="label">Behind source</div><div class="value">${esc(l.behind_seconds != null ? (l.behind_seconds < 1 ? '< 1s' : fmtDuration(l.behind_seconds)) : fmtBytes(l.lag_bytes))}</div></div>
       <div class="stat-box" data-stat="applied"><div class="label">Applied</div><div class="value">${applied}</div>${rate}</div>
       <div class="stat-box" data-stat="queue"><div class="label">Queue on disk</div><div class="value">${esc(fmtBytes(l.queue_bytes))}</div>${l.queue_write_rate != null ? `<div class="hint">+${fmtBytes(l.queue_write_rate)}/s</div>` : ''}</div>
-      ${l.retention ? `<div class="stat-box" data-stat="retained" title="WAL the source keeps for this migration's replication slot"><div class="label">WAL held on source</div><div class="value">${esc(fmtBytes(l.retention.retained_bytes))}</div></div>` : ''}
+      ${l.retention && l.retention.window_seconds != null ? `<div class="stat-box" data-stat="oplog" title="History the source's oplog holds now, and about how long until it drops changes this migration still needs at the current write rate"><div class="label">Oplog window</div><div class="value">${esc(fmtDuration(l.retention.window_seconds))}</div>${l.retention.left_seconds != null ? `<div class="hint">${esc(fmtDuration(l.retention.left_seconds))} left</div>` : ''}</div>`
+        : l.retention ? `<div class="stat-box" data-stat="retained" title="WAL the source keeps for this migration's replication slot"><div class="label">WAL held on source</div><div class="value">${esc(fmtBytes(l.retention.retained_bytes))}</div></div>` : ''}
     </div>`;
   if (lastTable) {
     const [name, a] = lastTable;
@@ -2766,7 +2852,6 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
   }
 
   function mountStartForm(migs, sourceType, targetType) {
-    const segmentDisabled = sourceType === 'mongodb';
     // The form starts from the project's saved defaults, which the last run
     // from this form wrote (see saveRunOptions). Schema mode, bulk copy and
     // table selection aren't remembered: a stale "drop & recreate" left
@@ -2788,20 +2873,22 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
           <div><label>Batch size</label><input type="number" id="m-batch" min="1" value="${esc(tc.batch_size > 0 ? tc.batch_size : 1000)}"><div class="hint">Rows per INSERT batch</div></div>
         </div>
         <div class="field-row">
-          <div><label>Segment workers</label><input type="number" id="m-segment" min="0" value="${esc(tc.segment_workers > 0 ? tc.segment_workers : 0)}" ${segmentDisabled ? 'disabled' : ''}><div class="hint">${segmentDisabled ? 'Not supported for MongoDB sources' : 'Workers per table (0 = disabled)'}</div></div>
+          <div><label>Segment workers</label><input type="number" id="m-segment" min="0" value="${esc(tc.segment_workers > 0 ? tc.segment_workers : 0)}"><div class="hint">Workers per table (0 = disabled)</div></div>
           <div></div>
         </div>
         ${validationOptionsHTML('m', transferCfg)}
         <details class="advanced" style="margin-top:12px;">
           <summary>Performance options</summary>
           <div class="checkbox-row"><input type="checkbox" id="m-async" ${checked(asyncOn)}><label for="m-async">Async pipeline</label><span class="hint" style="margin-left:8px;">Overlap reading and writing for faster throughput</span></div>
-          <div class="checkbox-row"><input type="checkbox" id="m-bulk"><label for="m-bulk">Bulk copy</label><span class="hint" style="margin-left:8px;">Faster writes (postgres: COPY; mysql: LOAD DATA; sqlite: batched inserts); only available with truncate or drop &amp; recreate above</span></div>
+          <div class="checkbox-row"><input type="checkbox" id="m-bulk"><label for="m-bulk">Bulk copy</label><span class="hint" style="margin-left:8px;">Faster writes (postgres: COPY; mysql/mariadb: LOAD DATA; sqlite: batched inserts); only available with truncate or drop &amp; recreate above</span></div>
           <div class="checkbox-row"><input type="checkbox" id="m-accurate" ${checked(tc.accurate_counts)}><label for="m-accurate">Accurate row counts</label><span class="hint" style="margin-left:8px;">Use exact counts instead of estimates (slower)</span></div>
           <div class="checkbox-row" id="m-offset-row" style="display:none;"><input type="checkbox" id="m-offset" ${checked(tc.offset_fallback)}><label for="m-offset">Force OFFSET segments</label><span class="hint" style="margin-left:8px;">Use OFFSET-based splitting instead of PK range</span></div>
         </details>
         <div id="tableSelectBlock"></div>
       </details>
       <div id="startErr"></div>
+      <div id="estimateArea"></div>
+      <button class="btn" id="estimateBtn" title="Size this migration from the source's statistics, without running it">Estimate</button>
       <button class="btn primary" id="startMigBtn">Run Migration</button>
       <div style="margin-top:18px;">
         <details class="advanced"><summary>History</summary><div id="migHistory"></div></details>
@@ -2902,6 +2989,38 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
       });
     };
     updateTableSelect();
+
+    // Estimate (#104): the rows, bytes and time of the run the form describes
+    // (its workers, batch size and selected tables), without starting it.
+    document.getElementById('estimateBtn').addEventListener('click', async () => {
+      const area = document.getElementById('estimateArea');
+      const body = {
+        table_workers: intField('m-workers', 1, 1),
+        segment_workers: intField('m-segment', 0, 0),
+        batch_size: intField('m-batch', 1000, 1),
+      };
+      const tableBoxes = container.querySelectorAll('.table-cb');
+      if (tableBoxes.length > 0) {
+        const selected = Array.from(container.querySelectorAll('.table-cb:checked')).map(cb => cb.value);
+        if (selected.length === 0) {
+          area.innerHTML = errorBanner('Select at least one table to estimate.');
+          return;
+        }
+        if (selected.length < tableBoxes.length) body.tables = selected;
+      }
+      const btn = document.getElementById('estimateBtn');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Estimating…';
+      try {
+        area.innerHTML = estimateCardHTML(await api.estimate(projectId, body));
+      } catch (err) {
+        area.innerHTML = errorBanner('Could not estimate: ' + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Estimate';
+      }
+    });
+
     document.getElementById('startMigBtn').addEventListener('click', async () => {
       const mode = document.querySelector('input[name=schemaMode]:checked').value;
       const body = {

@@ -111,6 +111,8 @@ func (h *ProjectsHandler) writeProjectInfo(tw *tar.Writer, p *adapters.Project) 
 			"password": redactPassword(p.SourceConfig.Password),
 			"ssl_mode": p.SourceConfig.SSLMode,
 			"dsn":      redactDSN(p.SourceConfig.DSN),
+			// An Oracle source's LogMiner connection (#196).
+			"mining_dsn": redactDSN(p.SourceConfig.MiningDSN),
 		},
 		"target_config": map[string]any{
 			"type":     p.TargetConfig.Type,

@@ -45,7 +45,7 @@ func lossyRule(fromType, toType, target string) convertFn {
 	if strings.EqualFold(strings.TrimSpace(fromType), strings.TrimSpace(toType)) {
 		return nil
 	}
-	if !adapters.PostgresFamily(target) && target != "mysql" {
+	if !adapters.PostgresFamily(target) && !adapters.MySQLFamily(target) {
 		return nil
 	}
 	from, to := kindOf(fromType), kindOf(toType)
@@ -72,7 +72,7 @@ func lossyRule(fromType, toType, target string) convertFn {
 			return trimDecimal(roundHalfAway(r, scale)), true
 		}
 
-	case to == kindInt && target == "mysql" && (from == kindFloat || from == kindFloat4 || from == kindDecimal):
+	case to == kindInt && adapters.MySQLFamily(target) && (from == kindFloat || from == kindFloat4 || from == kindDecimal):
 		return func(v interface{}) (string, bool) {
 			// MySQL rounds a bound double with rint, but parses decimal
 			// text (how lib/pq and the MySQL driver hand over numerics)
@@ -90,7 +90,7 @@ func lossyRule(fromType, toType, target string) convertFn {
 			return trimDecimal(roundHalfAway(r, 0)), true
 		}
 
-	case to == kindDate && from == kindTimestamp && target == "mysql":
+	case to == kindDate && from == kindTimestamp && adapters.MySQLFamily(target):
 		return func(v interface{}) (string, bool) {
 			t, ok := parseTime(v)
 			if !ok {

@@ -40,6 +40,51 @@ All notable changes to XferDB are documented here.
   column can't be excluded, and a table or column name that matches nothing fails the run before it
   copies anything. The target table is made without the columns only when XferDB creates it, so run
   with `--recreate-schema` when the list changes. Not available for live migrations yet.
+- **AWS IAM sign-in for RDS and Aurora (PostgreSQL and MySQL).** A source or target can sign
+  in with `auth_method: aws_iam` instead of a password. Each new connection gets a token
+  signed with the AWS credentials the XferDB server finds: environment variables, a profile,
+  web identity (EKS), or an instance or task role. Tokens expire after 15 minutes, so a long
+  migration keeps working. The region is `aws_region`, else the one the RDS endpoint names,
+  else `AWS_REGION`.
+  - **TLS:** RDS only accepts IAM sign-ins over TLS, so these connections use it. PostgreSQL's
+    `ssl_mode` defaults to `require`. MySQL uses TLS without checking the certificate unless
+    `ssl_mode` is `verify-full` or `verify-ca`.
+  - **CLI:** `project create --source-auth aws_iam [--source-aws-region R]`, and the same for
+    `--target-…`.
+  - **Web UI:** an *Authentication* choice on the connection form.
+  - **Refused sign-ins** say what RDS needs: `rds-db:connect`, IAM authentication turned on for
+    the instance, and an IAM database user.
+  - **pg_dump:** a PostgreSQL-to-PostgreSQL copy that uses IAM makes its schema through the
+    adapters instead of pg_dump.
+  - **Validation:** a password together with `aws_iam`, or `aws_iam` for any other database
+    type, is refused (#107).
+- **Oracle 19c live migration: mining from the root container** (beta, #196). On 19c a pluggable
+  database can't run LogMiner, so an Oracle source can now have a *mining connection*: a common
+  user (`C##...`) in `CDB$ROOT`. The stream mines there, adding the online and archived redo logs
+  for each window itself, and keeps only the source PDB's changes (`SRC_CON_NAME`), while the copy
+  and the row read-backs stay on the PDB connection. Set it with *Mining connection* in the Oracle
+  source's settings, `xferdb project create --source-mining <DSN>`, or `mining_dsn` in
+  `source_config` (a `PUT` without it keeps the stored one; `""` removes it). Readiness tries
+  mining through it and says when it is on the wrong container or database or lacks a
+  privilege, and on 19c without one, that one is needed. A non-CDB database adds the logs from
+  the source connection. Tested on 23ai's root container; no 19c image to test with yet.
+- **Several workers per MongoDB collection.** `--segment-workers` (the *Segment workers*
+  setting) now works for MongoDB sources: a collection is cut into `_id` ranges of about equal
+  size, from a sample of its `_id`s, and the ranges are copied at once, so the largest collection
+  no longer copies alone with one reader at the end of a migration. Each range is checkpointed,
+  so a resumed migration goes on from where each range stopped. Collections whose `_id`s are of
+  several types are cut within each type. Measured with 2M documents (MongoDB 8.0 to PostgreSQL
+  16): 2m 10s with one reader, 48s with 4 segment workers, 42s with 8 (#201).
+- **MariaDB source and target.** A new adapter type, `mariadb` (`mariadb://`), runs the MySQL
+  adapter. A `mysql://` URL that reaches a MariaDB server is handled as MariaDB too. Changes:
+  - MariaDB's JSON (`LONGTEXT` with a `json_valid` check) is read as JSON.
+  - `UUID`, `INET4` and `INET6` are mapped for PostgreSQL and MySQL, and kept on a MariaDB target,
+    `--bulk-copy` included.
+  - Expression defaults, which MariaDB reports unquoted, are translated instead of copied as text
+    (a default reading a sequence, which isn't copied, is dropped).
+  - `year(4)` maps to `smallint` on PostgreSQL.
+  - The server's version is shown without MariaDB's `5.5.5-` prefix.
+  - The web UI offers `mariadb` as a source and a target (#100).
 - **Migration summary.** When a migration ends, XferDB compares the source and target object by
   object: schemas, tables, views, materialized views, primary keys, indexes, foreign keys,
   checks, triggers, sequences, functions, procedures, packages, types, extensions, events and
@@ -61,7 +106,66 @@ All notable changes to XferDB are documented here.
   `quiet_seconds` it used. An invalid JSON body for that request is now refused (400) instead of
   being ignored.
 
+- **Readiness measures a sharded MongoDB cluster's oplog window.** The shards' oplogs can't be
+  read through `mongos`, so the *oplog window* check used to only remind you to check each
+  shard. It now opens change streams 72, 24, 6 and 1 hours back through `mongos`, and reports
+  how far back every shard's oplog still reaches, with a warning under 24 hours (#187).
+- **Warning before MongoDB's oplog drops changes a live migration needs.** From a replica set,
+  the migration page shows the oplog's window and how long is left before it drops changes the
+  migration still needs (*Oplog window*, instead of *WAL held on source*), as does
+  `xferdb migrate`. It warns once that is under an hour, or under a quarter of the window, for
+  example while capture is stopped. Metrics: `xferdb_cdc_source_retained_seconds` and
+  `xferdb_cdc_retention_left_seconds` (#186). Not yet on a sharded cluster, whose shards' oplogs
+  can't be read through `mongos` (#187).
+
 ### Fixed
+- **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
+  forever.** Through `mongos`, the check for a lost stream read too briefly and never saw the
+  shards' *ChangeStreamHistoryLost*. So once capture had been down longer than a shard's oplog
+  window, capture failed on every restart while the migration stayed in streaming. The check
+  now waits for every shard to answer (#243).
+- **A live migration from MongoDB or Oracle no longer fails when capture restarts after a long
+  run.** While capture wasn't running, even for a moment (a crash and its restart, a server
+  upgrade), XferDB checked whether the source still had the changes from where the stream
+  *began*, not from where capture resumes. Once the migration had run for longer than the
+  oplog window (or Oracle's redo retention), any capture restart failed it as lost. It now checks
+  from capture's queue and confirmed position. When a stream really is lost, the error names
+  the source's change log (`oplog from …`, `redo from …`) instead of PostgreSQL's replication
+  slot (#240).
+- **MongoDB: no more empty columns for the fields inside an object kept whole.** When a field holding
+  an object is stored as one `jsonb` column (the analyzer's default) or skipped, its sub-fields no
+  longer get target columns of their own. Their values were in the parent's column, so those columns
+  were NULL in every row. Only a flattened field's children become columns, at any depth. Live
+  migrations follow the same columns (#270).
+- **`--bulk-copy` of JSON to MySQL.** A table with a JSON column (a PostgreSQL `json`/`jsonb`,
+  or a MySQL/MariaDB JSON) failed `--bulk-copy` to a MySQL target: "Cannot create a JSON value
+  from a string with CHARACTER SET 'binary'". JSON columns are now loaded as text (#254).
+- **PostgreSQL `time` to MySQL.** Copying a PostgreSQL or YugabyteDB `time` column to a MySQL
+  or MariaDB target failed every row with "year is not in the range [1, 9999]: 0". With
+  `--bulk-copy` it was written as a datetime. A time of day is now written as `TIME` text (#252).
+- **Unsigned integers from MySQL to PostgreSQL.** A MySQL table with an unsigned integer column
+  failed `CREATE TABLE` on a PostgreSQL or YugabyteDB target (`syntax error at or near
+  "unsigned"`). Each unsigned integer now maps to the next wider type, so its largest value fits:
+  `tinyint unsigned` to `smallint`, `smallint`/`mediumint unsigned` to `integer`, `int unsigned`
+  to `bigint`, `bigint unsigned` to `numeric(20)`. Unsigned `decimal`, `float` and `double` map as
+  their signed type (#249).
+- **A config file that can't be loaded now stops `migrate` and `project create`.** They read
+  their defaults (`defaults.tables`, batch size, workers, bulk copy) from the file, but dropped
+  a file that failed to load: a YAML error, an invalid value, or an unset `${VAR}` in any
+  project. So a run limited to some tables copied every table, with no message. They now fail
+  with the file and the reason, as `xferdb config validate` does, and so does a `--config` path
+  that doesn't exist. No config file at all is still fine (#260).
+- **`postgresql://` connection strings** are accepted, as are `type: postgresql` and `type: sqlite3`
+  in a config file; they were refused as an unknown scheme, or passed validation and then had no
+  adapter. A config-file DSN whose scheme XferDB doesn't know now fails when the config loads,
+  naming the scheme, instead of at preflight as `unsupported source adapter ""`. A project that
+  isn't on the server and can't be read from an invalid config file now says why, instead of only
+  "not found". The list of supported adapters in these errors is sorted (#258).
+- **Live migration from MongoDB to MySQL no longer stops on a numeric `_id`.** When a
+  collection's `_id` mixes numbers with strings or ObjectIds, it becomes a text column. A
+  delete or key update by a numeric `_id` then made MySQL compare the column numerically and
+  fail with "Truncated incorrect DOUBLE value", leaving the migration stuck in catch-up. An
+  integer key compared with a string column is now bound as text (#237).
 - **An Oracle live migration that hits a change LogMiner can't decode now fails.** A change
   LogMiner mines as UNSUPPORTED (such as a native JSON column added mid-stream) or a
   "Dictionary Mismatch" row can't be got past by retrying, but capture was restarted with

@@ -14,6 +14,10 @@ func TestWarnings(t *testing.T) {
 	queueDiskFree = func(string) (int64, int64, bool) { return free, 500 * gib, true }
 	defer func() { queueDiskFree = diskFree }()
 	safe := func(n int64) *int64 { return &n }
+	secs := func(s float64) *float64 { return &s }
+	oplog := func(window, left float64) *cdc.Retention {
+		return &cdc.Retention{State: "oplog from x", WindowSeconds: secs(window), LeftSeconds: secs(left)}
+	}
 	running := &cdc.CaptureStatus{}
 	for _, c := range []struct {
 		name string
@@ -27,6 +31,12 @@ func TestWarnings(t *testing.T) {
 		{"capture stopped long", Status{Retention: &cdc.Retention{RetainedBytes: 3 * gib / 2}}, 2 * time.Minute, "(1.5 GiB of WAL so far)"},
 		{"past the limit", Status{Capture: running, Retention: &cdc.Retention{RetainedBytes: 9 * gib, State: "unreserved"}}, 0, "more WAL for this migration (9.0 GiB) than max_slot_wal_keep_size"},
 		{"near the limit", Status{Capture: running, Retention: &cdc.Retention{RetainedBytes: 8 * gib, SafeBytes: safe(gib), State: "extended"}}, 0, "Only 1.0 GiB more WAL"},
+		{"oplog: caught up, a day's window", Status{Capture: running, Retention: oplog(86400, 86390)}, 0, ""},
+		{"oplog: capture down, plenty left", Status{Retention: oplog(86400, 50000)}, 10 * time.Second, ""},
+		{"oplog: capture down, a quarter left", Status{Retention: oplog(86400, 20000)}, 10 * time.Second, "oplog will drop changes this migration still needs in about 5h33m0s at the current write rate (it holds 24h0m0s of history)"},
+		{"oplog: under an hour left", Status{Capture: running, Retention: oplog(7200, 3000)}, 0, "in about 50m0s"},
+		{"oplog: small window", Status{Capture: running, Retention: oplog(600, 599)}, 0, "in about 9m59s at the current write rate (it holds 10m0s"},
+		{"oplog: capture stopped long", Status{Retention: oplog(86400, 80000)}, 2 * time.Minute, "Capture has been stopped for 2m0s: the source keeps every change"},
 		{"well within the limit", Status{Capture: running, Retention: &cdc.Retention{RetainedBytes: gib, SafeBytes: safe(8 * gib), State: "reserved"}}, 0, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {

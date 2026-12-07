@@ -31,7 +31,7 @@ func NewSource() adapters.SourceAdapter {
 }
 
 func (s *Source) Connect(ctx context.Context, config adapters.ConnectionConfig) error {
-	db, err := sql.Open("mysql", buildDSN(config))
+	db, err := openDB(ctx, config, buildDSN(config))
 	if err != nil {
 		return fmt.Errorf("mysql open: %w", err)
 	}
@@ -42,6 +42,7 @@ func (s *Source) Connect(ctx context.Context, config adapters.ConnectionConfig) 
 
 func (s *Source) Close() error {
 	if s.db != nil {
+		forgetServer(s.db)
 		return s.db.Close()
 	}
 	return nil
@@ -203,7 +204,10 @@ func (s *Source) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	// Get version
 	var version string
 	if err := s.db.QueryRowContext(ctx, `SELECT VERSION()`).Scan(&version); err == nil {
-		info.Version = version
+		info.Version = displayVersion(version)
+		if strings.Contains(strings.ToLower(version), "mariadb") {
+			info.Type = "MariaDB"
+		}
 	}
 
 	// Get current database name

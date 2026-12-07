@@ -47,7 +47,7 @@ func mapTypeToMySQL(srcType string) string {
 		return "decimal(19,4)"
 	case "xml":
 		return "text"
-	case "inet", "cidr":
+	case "inet", "cidr", "inet4", "inet6": // inet4/inet6: MariaDB's (#100)
 		return "varchar(43)"
 	case "interval":
 		// No MySQL interval type: keep the ISO 8601 / PostgreSQL text.
@@ -86,6 +86,19 @@ func mapTypeToMySQL(srcType string) string {
 	return srcType
 }
 
+// mariaDBTypes are MariaDB's own types (#100): kept on a MariaDB target,
+// mapped by mapTypeToMySQL for MySQL.
+var mariaDBTypes = map[string]bool{"uuid": true, "inet4": true, "inet6": true}
+
+// mapType is mapTypeToMySQL for this target's server: a MariaDB target
+// keeps MariaDB's own types.
+func (t *Target) mapType(ctx context.Context, srcType string) string {
+	if mariaDBTypes[strings.ToLower(strings.TrimSpace(srcType))] && isMariaDB(ctx, t.db) {
+		return srcType
+	}
+	return mapTypeToMySQL(srcType)
+}
+
 // mysqlKeyableType adapts a type that MySQL refuses to index. TEXT, BLOB and
 // JSON columns cannot take a key without a prefix length, so a primary key of
 // that type (a MongoDB _id maps to text) would fail at CREATE TABLE.
@@ -112,12 +125,12 @@ func mysqlKeyableType(mysqlType string) string {
 // but we must always rebuild the DSN in native format for MySQL.
 func buildDSN(config adapters.ConnectionConfig) string {
 	// If DSN is already in native format, use it directly.
-	if config.DSN != "" && !strings.HasPrefix(config.DSN, "mysql://") {
+	if config.DSN != "" && !isURLDSN(config.DSN) {
 		return config.DSN
 	}
 
 	// If DSN is URL format and config fields are empty, parse the URL.
-	if strings.HasPrefix(config.DSN, "mysql://") && config.Host == "" {
+	if isURLDSN(config.DSN) && config.Host == "" {
 		if parsed, err := parseURLDSN(config.DSN); err == nil {
 			config = parsed
 		}
@@ -132,7 +145,14 @@ func buildDSN(config adapters.ConnectionConfig) string {
 		config.Username, config.Password, config.Host, port, config.Database)
 }
 
-// parseURLDSN extracts connection fields from a mysql:// URL.
+// isURLDSN reports whether dsn is a mysql:// or mariadb:// URL rather than
+// the driver's own form.
+func isURLDSN(dsn string) bool {
+	l := strings.ToLower(dsn)
+	return strings.HasPrefix(l, "mysql://") || strings.HasPrefix(l, "mariadb://")
+}
+
+// parseURLDSN extracts connection fields from a mysql:// or mariadb:// URL.
 func parseURLDSN(dsn string) (adapters.ConnectionConfig, error) {
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -196,6 +216,7 @@ func getSchema(ctx context.Context, db *sql.DB, table string) (*adapters.TableSc
 	}
 	defer rows.Close()
 
+	maria := isMariaDB(ctx, db)
 	schema := &adapters.TableSchema{Name: table}
 	for rows.Next() {
 		var (
@@ -217,7 +238,7 @@ func getSchema(ctx context.Context, db *sql.DB, table string) (*adapters.TableSc
 			Identity:   strings.Contains(strings.ToLower(extra), "auto_increment"),
 		}
 		if dfltVal.Valid {
-			if expr, ok := mysqlDefaultSQL(dfltVal.String, extra, colType); ok {
+			if expr, ok := mysqlDefaultSQL(dfltVal.String, extra, colType, maria); ok {
 				col.DefaultValue = &expr
 				col.DefaultDialect = adapters.DialectMySQL
 			}
@@ -226,6 +247,18 @@ func getSchema(ctx context.Context, db *sql.DB, table string) (*adapters.TableSc
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	rows.Close()
+	if maria {
+		jsonCols, err := mariaDBJSONColumns(ctx, db, table)
+		if err != nil {
+			return nil, fmt.Errorf("mariadb json columns(%s): %w", table, err)
+		}
+		for i, c := range schema.Columns {
+			if jsonCols[c.Name] && strings.EqualFold(c.Type, "longtext") {
+				schema.Columns[i].Type = "json"
+			}
+		}
 	}
 
 	indexes, err := getIndexes(ctx, db, table)
@@ -363,9 +396,10 @@ func humanSize(bytes int64) string {
 // can follow DEFAULT. MySQL reports a literal default unquoted (a string
 // column defaulting to new reads `new`), and an expression default as its
 // text with DEFAULT_GENERATED in extra; MariaDB quotes literals itself and
-// reports a NULL default as the text NULL. Used raw, `DEFAULT new` failed
+// reports a NULL default as the text NULL, and an expression unquoted and
+// unmarked (maria, #100). Used raw, `DEFAULT new` failed
 // CREATE TABLE even on a MySQL target.
-func mysqlDefaultSQL(def, extra, colType string) (string, bool) {
+func mysqlDefaultSQL(def, extra, colType string, maria bool) (string, bool) {
 	upper := strings.ToUpper(strings.TrimSpace(def))
 	switch {
 	case strings.Contains(strings.ToUpper(extra), "DEFAULT_GENERATED"):
@@ -387,8 +421,21 @@ func mysqlDefaultSQL(def, extra, colType string) (string, bool) {
 	if strings.HasPrefix(strings.ToLower(colType), "bit") {
 		return def, true // b'1', as MySQL reports it
 	}
+	if maria {
+		// MariaDB quotes every literal, and doesn't mark an expression
+		// DEFAULT_GENERATED: anything else unquoted is one (uuid()). A
+		// sequence's next value names a sequence XferDB doesn't copy, in
+		// the source's database (nextval(`src`.`seq`)): no default, as
+		// MySQL refuses it (3770) and another server hasn't the sequence.
+		if mariaDBSequenceRe.MatchString(def) {
+			return "", false
+		}
+		return "(" + def + ")", true
+	}
 	return "'" + strings.ReplaceAll(strings.ReplaceAll(def, `\`, `\\`), "'", "''") + "'", true
 }
+
+var mariaDBSequenceRe = regexp.MustCompile(`(?i)\b(nextval|lastval|setval|previous\s+value\s+for|next\s+value\s+for)\b`)
 
 var mysqlNumberRe = regexp.MustCompile(`^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$`)
 
