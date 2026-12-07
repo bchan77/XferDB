@@ -32,6 +32,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/projects/{id}/live-streams/{name}", ph.DropLiveStream)
 	mux.HandleFunc("GET /api/v1/projects/{id}/support-bundle", ph.SupportBundle)
 	mux.HandleFunc("POST /api/v1/projects/{id}/analyze", ph.Analyze)
+	mux.HandleFunc("POST /api/v1/projects/{id}/estimate", ph.Estimate)
 	mux.HandleFunc("GET /api/v1/projects/{id}/tables/{table}", ph.GetTableSchema)
 	mux.HandleFunc("GET /api/v1/projects/{id}/schema-plan", ph.GetSchemaPlan)
 	mux.HandleFunc("PUT /api/v1/projects/{id}/schema-plan", ph.OverrideSchemaPlan)

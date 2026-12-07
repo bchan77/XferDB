@@ -11,12 +11,30 @@
 | PostgreSQL | ✅ | ✅ | 14, 15, 16, 17 |
 | YugabyteDB | ✅ | ✅ | 2025.2, 2026.1 (type `yugabyte`; live migration source too) |
 | MySQL | ✅ | ✅ | 8.0, 8.4, 9.7, 26.7 |
+| MariaDB | ✅ | ✅ | 11.4 (type `mariadb`, `mariadb://`; the MySQL adapter; see [MariaDB](#mariadb)) |
 | SQLite | ✅ | ✅ | 3.x |
 | MongoDB | ✅ | 🔜 | 6.0, 7.0, 8.0, 8.2, 8.3 (live migration source too: replica set or sharded cluster) |
 | Oracle | ✅ | — | 21c, 23ai (type `oracle`; 12c+ expected to work; live migration source too; see [Oracle](#oracle)) |
 | Cassandra | 🔜 | 🔜 | — |
 
 > ✅ = Working &nbsp;|&nbsp; 🔜 = Planned
+
+### MariaDB
+
+MariaDB runs the MySQL adapter: give the type `mariadb` (or a `mariadb://` URL). A `mysql://`
+URL that reaches a MariaDB server works the same, since the adapter asks the server what it is.
+Where MariaDB differs from MySQL:
+
+- **JSON** is `LONGTEXT` with a `json_valid` check in MariaDB; XferDB reads it as JSON (`jsonb` on
+  PostgreSQL, `JSON` on MySQL).
+- **`UUID`, `INET4`, `INET6`** stay native on a MariaDB target. They become `uuid` and `inet` on
+  PostgreSQL, and `char(36)` and `varchar(43)` on MySQL.
+- **Column defaults:** MariaDB reports literals quoted and expressions unquoted. Expressions such
+  as `uuid()` and `curdate()` are translated like MySQL's.
+- **Sequences** (10.3+) are not copied. A column whose default takes a sequence's next value
+  keeps its values but gets no default on the target.
+- **`--bulk-copy`** uses `LOAD DATA LOCAL INFILE` as on MySQL, so the server needs
+  `local_infile=ON`.
 
 ### Tested Migration Paths
 
@@ -53,7 +71,7 @@ automated yet.
 - **Native schema transfer** — postgres→postgres migrations use `pg_dump`/`psql` to preserve extensions, custom types, vector indexes (`ivfflat`, `hnsw`), and exact index definitions
 - **Post-schema progress** — shows each index and constraint as it builds so the display never appears hung
 - **Parallel table migration** — migrate N tables concurrently with `--table-workers`
-- **Intra-table parallel segments** — split each table into N PK-range segments with `--segment-workers`; falls back to OFFSET for tables without an integer PK
+- **Intra-table parallel segments** — split each table into N PK-range segments with `--segment-workers`; falls back to OFFSET for tables without an integer PK; a MongoDB collection is split into `_id` ranges
 - **Bulk copy mode** — `--bulk-copy` uses each target's fast bulk-load path for high-throughput writes (postgres: `COPY`, mysql: `LOAD DATA LOCAL INFILE`, sqlite: batched inserts); combine with `--truncate` or `--recreate-schema`
 - **Data validation** — after a migration, compare source and target: row counts (L1), every row's content (L2, the default), or L2 plus a primary-key diff listing the differing rows (L3); for every source, MongoDB included. See [Validation](#validation)
 - **All PostgreSQL schemas** — a PostgreSQL source migrates every non-system schema by default; the optional *Schema* setting narrows it to one
@@ -475,7 +493,7 @@ xferdb list
 | Recreate schema | `xferdb migrate --recreate-schema` | Drops and recreates target tables, then loads. Use when source schema has changed. |
 | Bulk copy | `xferdb migrate --bulk-copy` | Uses each target's fast bulk-load path (postgres: `COPY`, mysql: `LOAD DATA LOCAL INFILE`, sqlite: batched inserts) for maximum write throughput. Combine with `--truncate` or `--recreate-schema`. |
 | Selective tables | `xferdb migrate --tables t1,t2` | Only migrate the named tables; all others are skipped. Supports `schema.table` notation. |
-| Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. |
+| Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. A MongoDB collection is split into `_id` ranges from a sample of its `_id`s, each range checkpointed. |
 | Async pipeline | `xferdb migrate --async-pipeline` | Decouples reading and writing with buffered channels. Readers fetch the next batch while writers flush the previous one. Combine with `--bulk-copy` for best throughput. |
 | Accurate counts | `xferdb migrate --accurate-counts` | Use exact MongoDB `CountDocuments` instead of `EstimatedDocumentCount`. Slower but gives accurate row totals and ETA. |
 | Schema only | API: `schema_only: true` | Creates tables, indexes, constraints — no data transfer. |
@@ -815,7 +833,7 @@ from their safe defaults.
 | **Schema mode** | Keep existing, Truncate first, or Drop & recreate target tables |
 | **Table workers** | Number of tables to migrate concurrently |
 | **Batch size** | Rows per INSERT batch |
-| **Segment workers** | Parallel workers per table (splits by PK range) |
+| **Segment workers** | Parallel workers per table (splits by PK range; MongoDB: by `_id` range) |
 | **Validation** | After migration, as each table finishes, or skip |
 | **Validation level** | L1, L2 or L3 (see [Validation](#validation)) |
 | **L3 sample (%)** | Share of a failing table the L3 diff checks; 0 checks every row |

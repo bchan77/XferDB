@@ -664,13 +664,14 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 	}
 
 	if src != nil {
-		ret, err := m.retention(ctx, src, &st, stream)
+		ret, err := m.retention(ctx, r, src, &st, stream)
 		if err != nil {
 			log.Warn("live.retention", "error", err)
 		} else if ret.Lost {
-			return m.failLost(ctx, r, ret, stream, log)
-		} else if !cdc.PositionsAreTimes(src) {
-			// A source with time positions keeps no log to measure.
+			return m.failLost(ctx, r, src, ret, stream, log)
+		} else if !cdc.PositionsAreTimes(src) || ret.WindowSeconds != nil {
+			// A source with time positions keeps no log for the stream to
+			// measure, but may report its log's window (MongoDB, #186).
 			st.Retention = &ret
 		}
 	}
@@ -715,6 +716,21 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 	return nil
 }
 
+// OplogLeftWarning: a migration from MongoDB warns once the oplog would
+// drop changes it still needs within this long (or within a quarter of the
+// oplog's window).
+const OplogLeftWarning = time.Hour
+
+// fmtSeconds is a duration of s seconds, to the second (to the minute past
+// an hour).
+func fmtSeconds(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	if d >= time.Hour {
+		return d.Round(time.Minute).String()
+	}
+	return d.Round(time.Second).String()
+}
+
 // warnings says what needs attention before it ends the migration: capture
 // stopped for a while (the source keeps its log meanwhile) and the source
 // running out of room for the log the stream needs.
@@ -726,7 +742,7 @@ func (r *run) warnings(st Status) []string {
 			r.captureDown = time.Now()
 		} else if down := time.Since(r.captureDown); down >= CaptureDownWarning {
 			w := fmt.Sprintf("Capture has been stopped for %s: the source keeps every change for this migration until it runs again", down.Round(time.Second))
-			if ret != nil {
+			if ret != nil && ret.WindowSeconds == nil {
 				w += fmt.Sprintf(" (%s of WAL so far)", fmtBytes(ret.RetainedBytes))
 			}
 			if r.project != nil && r.project.SourceConfig.Type == adapters.TypeYugabyte {
@@ -746,6 +762,15 @@ func (r *run) warnings(st Status) []string {
 		return out
 	}
 	switch {
+	case ret.WindowSeconds != nil && ret.LeftSeconds != nil:
+		// The oplog: nothing is held for the stream, so warn while the
+		// resume point is near its oldest entry (#186).
+		window, left := *ret.WindowSeconds, *ret.LeftSeconds
+		switch {
+		case left < window/4 || left < OplogLeftWarning.Seconds():
+			out = append(out, fmt.Sprintf("The source's oplog will drop changes this migration still needs in about %s at the current write rate (it holds %s of history): make sure capture runs and keeps up, or raise the oplog size (replSetResizeOplog).",
+				fmtSeconds(left), fmtSeconds(window)))
+		}
 	case ret.State == "unreserved":
 		out = append(out, fmt.Sprintf("The source keeps more WAL for this migration (%s) than max_slot_wal_keep_size allows: PostgreSQL may remove WAL it still needs at its next checkpoint, which ends the migration.", fmtBytes(ret.RetainedBytes)))
 	case ret.SafeBytes != nil && *ret.SafeBytes < (ret.RetainedBytes+*ret.SafeBytes)/4:
@@ -758,43 +783,85 @@ func (r *run) warnings(st Status) []string {
 // keeps none (cdc.PositionRetention) is asked about the position capture
 // would restart from: what it confirmed or queued last, else where the
 // stream began.
-func (m *Manager) retention(ctx context.Context, src cdc.ChangeSource, st *Status, stream *state.CDCStream) (cdc.Retention, error) {
+func (m *Manager) retention(ctx context.Context, r *run, src cdc.ChangeSource, st *Status, stream *state.CDCStream) (cdc.Retention, error) {
 	pr, ok := src.(cdc.PositionRetention)
 	if !ok {
 		return src.Retention(ctx)
 	}
-	// Capture restarts from the later of its last queued change and what
-	// it has confirmed (Capturer.ConfirmedFile).
-	text := ""
-	if st.Capture != nil {
-		text = st.Capture.ConfirmedPos
-		if text == "" {
-			text = st.Capture.QueuedPos
-		}
-	}
-	if text == "" && stream != nil {
-		text = stream.StartPos
-	}
-	if text == "" {
-		return cdc.Retention{}, nil
-	}
-	resume, err := src.ParsePosition(text)
-	if err != nil {
+	resume, err := m.resumePosition(src, st, stream, r.dir)
+	if err != nil || resume == nil {
 		return cdc.Retention{}, err
 	}
 	return pr.RetentionAt(ctx, resume)
 }
 
+// resumePosition is where capture resumes the stream: the later of its last
+// queued change and what it has confirmed (Capturer.ConfirmedFile), read
+// from its status while it runs and from the queue and the confirmed file
+// while it doesn't (#240), else where the stream began. nil when unknown.
+func (m *Manager) resumePosition(src cdc.ChangeSource, st *Status, stream *state.CDCStream, dir string) (cdc.Position, error) {
+	var resume cdc.Position
+	later := func(text string) error {
+		if text == "" {
+			return nil
+		}
+		p, err := src.ParsePosition(text)
+		if err != nil {
+			return err
+		}
+		if resume == nil || src.Behind(resume, p) > 0 {
+			resume = p
+		}
+		return nil
+	}
+	if st.Capture != nil {
+		text := st.Capture.ConfirmedPos
+		if text == "" {
+			text = st.Capture.QueuedPos
+		}
+		err := later(text)
+		return resume, err
+	}
+	queued, err := cdc.LastQueued(worker.QueueDir(dir))
+	if err != nil {
+		return nil, err
+	}
+	if queued != nil {
+		resume = queued
+	}
+	if b, err := os.ReadFile(worker.ConfirmedFile(dir)); err == nil {
+		if err := later(strings.TrimSpace(string(b))); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if resume == nil && stream != nil {
+		if err := later(stream.StartPos); err != nil {
+			return nil, err
+		}
+	}
+	return resume, nil
+}
+
 // failLost fails a migration whose source has dropped log the stream still
 // needed: the changes in it are gone, so the stream can't go on and the
 // migration must start over. The stream is torn down as for any failure.
-func (m *Manager) failLost(ctx context.Context, r *run, ret cdc.Retention, stream *state.CDCStream, log *slog.Logger) error {
+func (m *Manager) failLost(ctx context.Context, r *run, src cdc.ChangeSource, ret cdc.Retention, stream *state.CDCStream, log *slog.Logger) error {
 	slot := r.id
 	if stream != nil {
 		slot = stream.SlotName
 	}
 	msg := fmt.Sprintf("the source removed WAL this live migration still needed (replication slot %s: wal_status = lost, past max_slot_wal_keep_size): changes made since are gone. Start the migration again", slot)
-	if ret.State == "missing" {
+	if _, ok := src.(cdc.PositionRetention); ok {
+		// Nothing is held for the stream: the source's log (MongoDB's
+		// oplog, Oracle's redo) moved past where capture resumes.
+		msg = "the source's change log no longer reaches back to where capture resumes this live migration"
+		if ret.State != "" {
+			msg += " (" + ret.State + ")"
+		}
+		msg += ": changes made since are gone. Start the migration again"
+	} else if ret.State == "missing" {
 		msg = fmt.Sprintf("the replication slot %s is gone from the source (dropped outside XferDB, or the source failed over to a server without it): changes can't be streamed any more. Start the migration again", slot)
 	}
 	log.Error("live.stream_lost", "state", ret.State)
