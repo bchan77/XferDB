@@ -11,6 +11,7 @@ import (
 
 	"gitea.homelab.local/nextdevops/XferDB/api"
 	"gitea.homelab.local/nextdevops/XferDB/cdc/live"
+	"gitea.homelab.local/nextdevops/XferDB/config"
 	"gitea.homelab.local/nextdevops/XferDB/logring"
 	"gitea.homelab.local/nextdevops/XferDB/registry"
 	"gitea.homelab.local/nextdevops/XferDB/state"
@@ -25,6 +26,18 @@ var ServerAddr string
 // $XFERDB_CONFIG. When empty, the loader searches ./xferdb.{yaml,toml,json}
 // and ~/.xferdb/config.{yaml,toml,json} in that order.
 var ConfigPath string
+
+// loadSettings loads the config file a command takes its defaults from. No
+// file is fine (an empty loader); a file that exists but can't be loaded is an
+// error, since going on without it would quietly drop its settings, such as
+// defaults.tables, and copy every table (#260).
+func loadSettings() (*config.Loader, error) {
+	loader, err := config.Load(ConfigPath)
+	if err != nil {
+		return nil, fmt.Errorf("%w (xferdb config validate checks the file)", err)
+	}
+	return loader, nil
+}
 
 var RootCmd = &cobra.Command{
 	Use:   "xferdb",
@@ -43,6 +56,9 @@ Or define projects in xferdb.yaml and skip the create/use dance. See
 'xferdb config init' to start a config file.`,
 	Version:      version.Version,
 	SilenceUsage: true,
+	// main prints the error Execute returns; cobra printing it too showed
+	// every error twice (#247).
+	SilenceErrors: true,
 }
 
 func Execute() error {
@@ -61,7 +77,7 @@ func init() {
 	RootCmd.AddCommand(versionCmd)
 	RootCmd.AddCommand(listCmd)
 	RootCmd.AddCommand(supportBundleCmd)
-	RootCmd.AddCommand(configCmd)
+	// configCmd adds itself (config.go).
 }
 
 var versionCmd = &cobra.Command{

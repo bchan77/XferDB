@@ -82,7 +82,7 @@ before CLI flags are applied.
 | Field | Type | Env override | Notes |
 | --- | --- | --- | --- |
 | `table_workers` | int | `XFERDB_TABLE_WORKERS` | Tables migrated concurrently. `0`/unset means "don't override". |
-| `segment_workers` | int | `XFERDB_SEGMENT_WORKERS` | Workers per table, splitting by PK range. |
+| `segment_workers` | int | `XFERDB_SEGMENT_WORKERS` | Workers per table, splitting by PK range (MongoDB: by `_id` range). |
 | `batch_size` | int | `XFERDB_BATCH_SIZE` | Rows per batch. `0`/unset defers to the project's own default. |
 | `bulk_copy` | bool | `XFERDB_BULK_COPY` | Use the PostgreSQL `COPY` protocol when supported. |
 | `async_pipeline` | bool | `XFERDB_ASYNC_PIPELINE` | Overlap reads and writes. |

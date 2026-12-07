@@ -71,6 +71,10 @@ type Spec struct {
 // QueueDir is the queue inside a worker directory.
 func QueueDir(dir string) string { return filepath.Join(dir, "queue") }
 
+// ConfirmedFile is where capture keeps its confirmed position for a source
+// that keeps nothing for the stream (cdc.Capturer.ConfirmedFile).
+func ConfirmedFile(dir string) string { return filepath.Join(dir, "confirmed") }
+
 // AcceptSchemaChange lets apply go past the schema changes up to seq.
 func AcceptSchemaChange(dir string, seq uint64) error {
 	return writeFileAtomic(filepath.Join(dir, "schema.accepted"), []byte(strconv.FormatUint(seq, 10)+"\n"))
@@ -184,7 +188,7 @@ func runCapture(ctx context.Context, dir string, spec *Spec, st Status) error {
 	defer q.Close()
 	c := &cdc.Capturer{Source: src, Queue: q, Start: spec.StartPos,
 		Schema: spec.Schema, SchemaFile: filepath.Join(dir, "schema.json"),
-		ConfirmedFile: filepath.Join(dir, "confirmed")}
+		ConfirmedFile: ConfirmedFile(dir)}
 	stop, err := serveStatus(dir, RoleCapture, func() Status {
 		s := c.Status()
 		st.Capture = &s
