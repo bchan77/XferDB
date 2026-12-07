@@ -14,8 +14,17 @@ type MetaDB struct {
 }
 
 // Open opens (or creates) the state database at the given file path.
+//
+// The file uses a write-ahead log with synchronous=NORMAL (#274). With
+// SQLite's defaults (rollback journal, synchronous=FULL) every commit
+// costs several fsyncs, and a migration commits twice per batch
+// (checkpoint and table progress): on disks where an fsync takes 20-30 ms,
+// as on the k8s nodes, that was most of a run's wall time. In WAL mode a
+// commit appends to the log and NORMAL syncs it only at checkpoints. A
+// process crash loses nothing committed; an OS crash or power loss can
+// roll back the last few commits, so a resumed run repeats a few batches.
 func Open(path string) (*MetaDB, error) {
-	db, err := sqlx.Open("sqlite3", path)
+	db, err := sqlx.Open("sqlite3", stateDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("state: open %s: %w", path, err)
 	}
@@ -35,6 +44,15 @@ func Open(path string) (*MetaDB, error) {
 	}
 	return m, nil
 }
+
+// stateDSN is path as a go-sqlite3 DSN with the state database's pragmas,
+// applied to every connection the pool opens. In a file: URI a '?' or '#'
+// would end the path and a '%' starts an escape, so those are escaped.
+func stateDSN(path string) string {
+	return "file:" + uriPath.Replace(path) + "?_journal_mode=WAL&_synchronous=NORMAL"
+}
+
+var uriPath = strings.NewReplacer("%", "%25", "?", "%3f", "#", "%23")
 
 // Close closes the state database.
 func (m *MetaDB) Close() error {
