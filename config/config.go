@@ -282,7 +282,7 @@ func (f *File) Validate() error {
 
 func validateConnConfig(prefix string, c adapters.ConnectionConfig) error {
 	switch c.Type {
-	case "postgres", "postgresql", "yugabyte", "mysql", "mongodb", "sqlite", "sqlite3", "oracle":
+	case "postgres", "postgresql", "yugabyte", "mysql", "mariadb", "mongodb", "sqlite", "sqlite3", "oracle":
 	case "":
 		// DSN-only is allowed; type is then inferred from the DSN's scheme
 		// (inferTypes), so an empty type here means the scheme wasn't one
@@ -292,7 +292,7 @@ func validateConnConfig(prefix string, c adapters.ConnectionConfig) error {
 			return fmt.Errorf("%s.dsn: %s", prefix, unknownSchemeReason(c.DSN))
 		}
 	default:
-		return fmt.Errorf("%s.type %q is not a supported adapter (postgres, yugabyte, mysql, mongodb, sqlite, oracle)", prefix, c.Type)
+		return fmt.Errorf("%s.type %q is not a supported adapter (postgres, yugabyte, mysql, mariadb, mongodb, sqlite, oracle)", prefix, c.Type)
 	}
 	return nil
 }

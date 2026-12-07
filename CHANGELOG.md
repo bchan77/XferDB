@@ -5,6 +5,16 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **MariaDB source and target.** A new adapter type, `mariadb` (`mariadb://`), runs the MySQL
+  adapter. A `mysql://` URL that reaches a MariaDB server is handled as MariaDB too. Changes:
+  - MariaDB's JSON (`LONGTEXT` with a `json_valid` check) is read as JSON.
+  - `UUID`, `INET4` and `INET6` are mapped for PostgreSQL and MySQL, and kept on a MariaDB target,
+    `--bulk-copy` included.
+  - Expression defaults, which MariaDB reports unquoted, are translated instead of copied as text
+    (a default reading a sequence, which isn't copied, is dropped).
+  - `year(4)` maps to `smallint` on PostgreSQL.
+  - The server's version is shown without MariaDB's `5.5.5-` prefix.
+  - The web UI offers `mariadb` as a source and a target (#100).
 - **Migration summary.** When a migration ends, XferDB compares the source and target object by
   object: schemas, tables, views, materialized views, primary keys, indexes, foreign keys,
   checks, triggers, sequences, functions, procedures, packages, types, extensions, events and
