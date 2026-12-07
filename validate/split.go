@@ -246,7 +246,7 @@ func keyRanges(ctx context.Context, src, tgt adapters.SourceAdapter, srcSchema, 
 
 // readSplit is L2's read of a split table: each part fingerprints its range
 // on both sides and adds what it found to the table's totals.
-func readSplit(ctx context.Context, split func(context.Context, []part) error, table, key, tgtKey string, bounds [][2]*int64,
+func readSplit(ctx context.Context, split func(context.Context, []part) error, table, tgtTable, key, tgtKey string, bounds [][2]*int64,
 	srcSchema *adapters.TableSchema, cols []column, srcFP, tgtFP *fingerprint, planned *lossyLog, tr *tracker) (srcErr, tgtErr error) {
 	var mu sync.Mutex
 	parts := make([]part, len(bounds))
@@ -264,7 +264,7 @@ func readSplit(ctx context.Context, split func(context.Context, []part) error, t
 					})
 				},
 				func(ctx context.Context) error {
-					return w.tgt.(adapters.KeyRangeReader).StreamKeyRange(ctx, table, tgtKey, lo, hi, func(rec map[string]interface{}) error {
+					return w.tgt.(adapters.KeyRangeReader).StreamKeyRange(ctx, tgtTable, tgtKey, lo, hi, func(rec map[string]interface{}) error {
 						tfp.add(rec, cols, true)
 						tr.row()
 						return ctx.Err()

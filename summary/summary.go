@@ -74,8 +74,11 @@ var tableScoped = map[string]bool{
 // Compare compares src with tgt (either may be nil: not inventoried), one
 // Object per kind the source has. With selected set (the tables the
 // migration copied), a table outside it, and its objects, count as
-// NotSelected rather than Missing.
-func Compare(src, tgt *adapters.Inventory, selected map[string]bool) []Object {
+// NotSelected rather than Missing. renamed maps tables the migration
+// renamed (#106, TransferConfig.RenameTables) to their target names: their
+// objects are looked for under that name.
+func Compare(src, tgt *adapters.Inventory, selected map[string]bool, renamed map[string]string) []Object {
+	targetName := renamer(renamed)
 	var out []Object
 	for _, kind := range adapters.InventoryKinds {
 		srcNames, inSrc := names(src, kind)
@@ -99,7 +102,7 @@ func Compare(src, tgt *adapters.Inventory, selected map[string]bool) []Object {
 			}
 			var missing []string
 			for _, n := range srcNames {
-				if have[strings.ToLower(n)] {
+				if have[strings.ToLower(targetName(kind, n))] {
 					continue
 				}
 				if selected != nil && ownedByTable(kind) && !selected[strings.ToLower(tableOf(kind, n))] {
@@ -116,6 +119,27 @@ func Compare(src, tgt *adapters.Inventory, selected map[string]bool) []Object {
 		out = append(out, o)
 	}
 	return out
+}
+
+// renamer returns what an object of a source table is called on the
+// target once its table is renamed.
+func renamer(renamed map[string]string) func(kind, name string) string {
+	key := func(t string) string { return strings.TrimPrefix(strings.ToLower(t), "public.") }
+	to := make(map[string]string, len(renamed))
+	for from, t := range renamed {
+		to[key(from)] = t
+	}
+	return func(kind, name string) string {
+		if len(to) == 0 || !ownedByTable(kind) {
+			return name
+		}
+		table := tableOf(kind, name)
+		t, ok := to[key(table)]
+		if !ok {
+			return name
+		}
+		return t + name[len(table):]
+	}
 }
 
 // ownedByTable reports whether kind's objects belong to one table, so a

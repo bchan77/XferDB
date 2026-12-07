@@ -71,6 +71,10 @@ type TransferConfig struct {
 	// column's values on the way to the target (#106): sha256, null,
 	// default:<value> or set:<value>. See transform.go.
 	Transforms map[string]map[string]string `json:"transforms,omitempty" yaml:"transforms"`
+	// RenameTables gives a source table the name it gets on the target, and
+	// RenameColumns, per source table, its columns' (#106). See rename.go.
+	RenameTables  map[string]string            `json:"rename_tables,omitempty" yaml:"rename_tables"`
+	RenameColumns map[string]map[string]string `json:"rename_columns,omitempty" yaml:"rename_columns"`
 
 	// Validation decides when a finished migration is validated on its own:
 	// "after" (the default when empty) or "off". ValidationLevel is the check
