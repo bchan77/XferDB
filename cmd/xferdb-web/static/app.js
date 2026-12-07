@@ -2280,6 +2280,7 @@ async function renderTableDetail(id, tableName) {
     ${locked ? `<div class="banner info">A migration is currently ${esc(lockedStatus)} for this project — schema editing is disabled until it finishes.</div>` : ''}
     ${validationStatusBanner(validationStatus)}
     <div id="detailArea"></div>
+    <div id="reshapeArea" class="section"></div>
   `;
   const area = document.getElementById('detailArea');
   if (project.source_config.type === 'mongodb') {
@@ -2287,6 +2288,194 @@ async function renderTableDetail(id, tableName) {
   } else {
     await renderRelationalSplit(area, id, tableName, locked, project.target_config.type);
   }
+  await renderReshape(document.getElementById('reshapeArea'), project, tableName, locked);
+}
+
+// ---------------------------------------------------------------------------
+// Reshape (#106): a table's row filter, excluded columns, renames and value
+// transforms, saved in the project's transfer_config. The maps there are
+// keyed by table name as the CLI and config file write it; reshapeKey
+// matches them the way the server does (case-insensitive, "public." left
+// out).
+// ---------------------------------------------------------------------------
+
+function reshapeKey(t) {
+  return String(t).toLowerCase().replace(/^public\./, '');
+}
+
+// reshapeEntry returns cfg[map]'s value for table, and the keys that name it.
+function reshapeEntry(map, table) {
+  const keys = Object.keys(map || {}).filter((k) => reshapeKey(k) === reshapeKey(table));
+  return { keys, value: keys.length ? map[keys[0]] : undefined };
+}
+
+// withReshapeEntry returns map with table's entries replaced by value
+// (left out when value is empty).
+function withReshapeEntry(map, table, value) {
+  const out = { ...(map || {}) };
+  for (const k of reshapeEntry(out, table).keys) delete out[k];
+  const empty = value == null || value === '' || (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0) || (Array.isArray(value) && value.length === 0);
+  if (!empty) out[table] = value;
+  return out;
+}
+
+const transformRules = [
+  ['', 'copy as is'],
+  ['sha256', 'sha256 (mask)'],
+  ['null', 'null (blank)'],
+  ['default', 'default: replace NULLs'],
+  ['set', 'set: replace every value'],
+];
+
+function splitRule(rule) {
+  if (!rule) return ['', ''];
+  const i = rule.indexOf(':');
+  if (i < 0) return [rule, ''];
+  return [rule.slice(0, i), rule.slice(i + 1)];
+}
+
+async function renderReshape(area, project, tableName, locked) {
+  const isMongo = project.source_config.type === 'mongodb';
+  let cols = [];
+  try {
+    const schema = await api.getTableSchema(project.id, tableName);
+    cols = (schema.source && schema.source.columns) || [];
+  } catch (err) {
+    area.innerHTML = errorBanner('Could not load the columns: ' + err.message);
+    return;
+  }
+  const tc = project.transfer_config || {};
+  const filter = reshapeEntry(tc.row_filters, tableName).value || '';
+  const excluded = new Set((reshapeEntry(tc.exclude_columns, tableName).value || []).map((c) => c.toLowerCase()));
+  const renamedTo = reshapeEntry(tc.rename_tables, tableName).value || '';
+  const colRenames = reshapeEntry(tc.rename_columns, tableName).value || {};
+  const transforms = reshapeEntry(tc.transforms, tableName).value || {};
+  const lookup = (m, c) => {
+    const k = Object.keys(m).find((x) => x.toLowerCase() === c.toLowerCase());
+    return k === undefined ? '' : m[k];
+  };
+  const dis = locked ? 'disabled' : '';
+
+  area.innerHTML = `
+    <h2>Reshape on the way ${betaBadge()}</h2>
+    <p class="hint">Saved with the project and applied to each migration of this table: rows, columns, names and values as the target gets them. A live migration copies tables as they are and refuses these. A run's own <code>--where</code>, <code>--exclude-columns</code>, <code>--rename-*</code> or <code>--transform</code> replaces them for that run.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab active" data-tab="rows" role="tab">Rows</button>
+      <button type="button" class="tab" data-tab="columns" role="tab">Columns</button>
+      <button type="button" class="tab" data-tab="values" role="tab">Values</button>
+    </div>
+    <div class="tab-panel" data-panel="rows">
+      <label for="rsFilter">${isMongo ? 'Copy only the documents this query matches (Extended JSON)' : "Copy only the rows this condition matches (the source's SQL)"}</label>
+      <textarea id="rsFilter" rows="3" class="mono" ${dis} placeholder="${isMongo ? '{"status": "active", "created": {"$gte": {"$date": "2024-01-01T00:00:00Z"}}}' : "created_at >= '2024-01-01' AND status = 'active'"}">${esc(filter)}</textarea>
+      <div class="hint">Leave empty to copy every ${isMongo ? 'document' : 'row'}. Validation compares the same ${isMongo ? 'documents' : 'rows'}.</div>
+    </div>
+    <div class="tab-panel" data-panel="columns" hidden>
+      <label for="rsTableName">Table name on the target</label>
+      <input type="text" id="rsTableName" class="mono" value="${esc(renamedTo)}" placeholder="${esc(tableName)}" ${dis}>
+      <div class="schema-steps-wrap">
+        <table class="schema-steps reshape-cols">
+          <thead><tr><th>Column</th><th>Copy</th><th>Name on the target</th></tr></thead>
+          <tbody>
+            ${cols.map((c, i) => `
+              <tr>
+                <td class="mono">${esc(c.name)}${c.primary_key ? ' <span class="hint">key</span>' : ''}</td>
+                <td><input type="checkbox" class="rs-copy" data-i="${i}" ${excluded.has(c.name.toLowerCase()) ? '' : 'checked'} ${c.primary_key || locked ? 'disabled' : ''} title="${c.primary_key ? 'A key column is always copied' : 'Untick to leave the column out of the target'}"></td>
+                <td><input type="text" class="rs-rename mono" data-i="${i}" value="${esc(lookup(colRenames, c.name))}" placeholder="${esc(c.name)}" ${dis}></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="hint">Indexes, foreign keys and CHECK constraints follow renamed tables and columns; those on a left-out column are left out with it.</div>
+    </div>
+    <div class="tab-panel" data-panel="values" hidden>
+      <div class="schema-steps-wrap">
+        <table class="schema-steps reshape-values">
+          <thead><tr><th>Column</th><th>Rule</th><th>Value</th></tr></thead>
+          <tbody>
+            ${cols.map((c, i) => {
+              const [rule, value] = splitRule(lookup(transforms, c.name));
+              return `
+              <tr>
+                <td class="mono">${esc(c.name)}</td>
+                <td><select class="rs-rule" data-i="${i}" ${c.primary_key || locked ? 'disabled' : ''} title="${c.primary_key ? "A key column's values can't be changed" : ''}">
+                  ${transformRules.map(([v, l]) => `<option value="${v}" ${rule === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}
+                </select></td>
+                <td><input type="text" class="rs-value mono" data-i="${i}" value="${esc(value)}" ${rule === 'default' || rule === 'set' ? '' : 'hidden'} ${dis}></td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="hint">sha256 masks text as its hex SHA-256 (the same value always gives the same hash). Validation applies the same rules to the source before comparing.</div>
+    </div>
+    <div class="form-actions"><button type="button" class="btn primary" id="rsSaveBtn" ${dis}>Save reshaping</button></div>
+    <div id="rsSaveArea"></div>
+  `;
+
+  area.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
+    area.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
+    area.querySelectorAll('.tab-panel').forEach((p) => { p.hidden = p.dataset.panel !== tab.dataset.tab; });
+  }));
+  area.querySelectorAll('.rs-rule').forEach((sel) => sel.addEventListener('change', () => {
+    const box = area.querySelector(`.rs-value[data-i="${sel.dataset.i}"]`);
+    box.hidden = !(sel.value === 'default' || sel.value === 'set');
+  }));
+
+  const read = () => {
+    const out = { exclude: [], renames: {}, transforms: {} };
+    cols.forEach((c, i) => {
+      if (!area.querySelector(`.rs-copy[data-i="${i}"]`).checked) out.exclude.push(c.name);
+      const to = area.querySelector(`.rs-rename[data-i="${i}"]`).value.trim();
+      if (to && to !== c.name) out.renames[c.name] = to;
+      const rule = area.querySelector(`.rs-rule[data-i="${i}"]`).value;
+      if (rule === 'default' || rule === 'set') out.transforms[c.name] = rule + ':' + area.querySelector(`.rs-value[data-i="${i}"]`).value;
+      else if (rule) out.transforms[c.name] = rule;
+    });
+    out.filter = area.querySelector('#rsFilter').value.trim();
+    out.table = area.querySelector('#rsTableName').value.trim();
+    return out;
+  };
+
+  area.querySelector('#rsSaveBtn').addEventListener('click', async () => {
+    const btn = area.querySelector('#rsSaveBtn');
+    const msg = area.querySelector('#rsSaveArea');
+    const r = read();
+    if (isMongo && r.filter) {
+      try { JSON.parse(r.filter); } catch (err) {
+        msg.innerHTML = errorBanner('The query isn\'t valid JSON: ' + err.message);
+        return;
+      }
+    }
+    const left = r.exclude.find((c) => r.transforms[c] || r.renames[c]);
+    if (left) {
+      msg.innerHTML = errorBanner(`${left} is left out of the target: it can't also be renamed or transformed.`);
+      return;
+    }
+    btn.disabled = true;
+    try {
+      // Re-read the project so settings saved elsewhere since this page
+      // loaded aren't overwritten.
+      const fresh = await api.getProject(project.id);
+      const t = { ...(fresh.transfer_config || {}) };
+      t.row_filters = withReshapeEntry(t.row_filters, tableName, r.filter);
+      t.exclude_columns = withReshapeEntry(t.exclude_columns, tableName, r.exclude);
+      t.rename_tables = withReshapeEntry(t.rename_tables, tableName, r.table && r.table !== tableName ? r.table : '');
+      t.rename_columns = withReshapeEntry(t.rename_columns, tableName, r.renames);
+      t.transforms = withReshapeEntry(t.transforms, tableName, r.transforms);
+      await api.updateProject(project.id, {
+        name: fresh.name,
+        description: fresh.description,
+        source_config: fresh.source_config,
+        target_config: fresh.target_config,
+        transfer_config: t,
+      });
+      project.transfer_config = t;
+      msg.innerHTML = `<div class="banner ok"><span>Saved. The next migration of ${esc(tableName)} uses it; tables already copied change once migrated again (with <em>Recreate schema</em> when columns, names or masked widths change).</span></div>`;
+    } catch (err) {
+      msg.innerHTML = errorBanner('Save failed: ' + err.message);
+    }
+    btn.disabled = false;
+  });
 }
 
 // validationStatusBanner renders a banner showing validation details for a table.

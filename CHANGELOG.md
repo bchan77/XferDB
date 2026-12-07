@@ -5,6 +5,16 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Reshape a table from the web UI** (#106). A table's page has a *Reshape on the way* card with
+  three tabs:
+  - **Rows**: the row filter (SQL, or a query document for MongoDB).
+  - **Columns**: the table's name on the target, and each column's *Copy* box and new name.
+  - **Values**: each column's rule (sha256, null, default, set).
+
+  It saves the same `transfer_config` settings the CLI flags and the config file use. The table
+  page's source/target comparison now reads a renamed table under its new name and compares the
+  target with the source as reshaped, so left-out, masked or renamed columns aren't reported as
+  differences.
 - **Rename tables and columns on the way** (#106).
   - **Setting it:** `xferdb migrate --rename-table users=customers --rename-column users.email=mail`
     (repeat each flag as needed; names are the source's). In a project's transfer settings or a run's
