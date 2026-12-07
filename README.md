@@ -385,7 +385,8 @@ xferdb migrate --cancel
 
 # Resume a failed or cancelled migration (snapshot mode): completed tables are skipped,
 # the rest continue from their checkpoints, nothing is dropped or truncated, and only the
-# indexes/constraints not created yet are run. Also the web UI's Resume button.
+# indexes/constraints not created yet are run. Like migrate, it then waits for the
+# validation and exits non-zero if a table fails. Also the web UI's Resume button.
 xferdb resume [--table-workers N]
 
 # Migrate N tables in parallel (inter-table)

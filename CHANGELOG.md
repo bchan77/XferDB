@@ -162,6 +162,13 @@ All notable changes to XferDB are documented here.
   table copied again were inserted a second time, and the resumed run then failed building the key
   (`could not create unique index ... (23505)`). A resume now adds the primary keys before it copies,
   and the repeated rows replace themselves.
+- **`xferdb resume` waits for the validation it starts** (#281). Resuming a failed or cancelled
+  migration now follows the validation the server runs when the copy completes, as `xferdb migrate`
+  does: it prints each table's result and the summary, and exits non-zero if a table fails. Before,
+  it returned as soon as the copy finished, so a script got exit 0 with no result, and stopping the
+  server afterwards cut the validation off ("interrupted by server restart"). With the run's
+  validation set to `off` it doesn't wait. A validation from before the migration failed
+  (`per_table` mode) isn't mistaken for the new one.
 - **A state path containing `?`, `#` or `%` opened the wrong file** (#274). The SQLite driver read a
   `?` in the path as the start of its options. These characters are now escaped.
 - **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
