@@ -5,6 +5,24 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **AWS IAM sign-in for RDS and Aurora (PostgreSQL and MySQL).** A source or target can sign
+  in with `auth_method: aws_iam` instead of a password. Each new connection gets a token
+  signed with the AWS credentials the XferDB server finds: environment variables, a profile,
+  web identity (EKS), or an instance or task role. Tokens expire after 15 minutes, so a long
+  migration keeps working. The region is `aws_region`, else the one the RDS endpoint names,
+  else `AWS_REGION`.
+  - **TLS:** RDS only accepts IAM sign-ins over TLS, so these connections use it. PostgreSQL's
+    `ssl_mode` defaults to `require`. MySQL uses TLS without checking the certificate unless
+    `ssl_mode` is `verify-full` or `verify-ca`.
+  - **CLI:** `project create --source-auth aws_iam [--source-aws-region R]`, and the same for
+    `--target-…`.
+  - **Web UI:** an *Authentication* choice on the connection form.
+  - **Refused sign-ins** say what RDS needs: `rds-db:connect`, IAM authentication turned on for
+    the instance, and an IAM database user.
+  - **pg_dump:** a PostgreSQL-to-PostgreSQL copy that uses IAM makes its schema through the
+    adapters instead of pg_dump.
+  - **Validation:** a password together with `aws_iam`, or `aws_iam` for any other database
+    type, is refused (#107).
 - **Oracle 19c live migration: mining from the root container** (beta, #196). On 19c a pluggable
   database can't run LogMiner, so an Oracle source can now have a *mining connection*: a common
   user (`C##...`) in `CDB$ROOT`. The stream mines there, adding the online and archived redo logs

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/adapters/iam"
 	"gitea.homelab.local/nextdevops/XferDB/config"
 	"gitea.homelab.local/nextdevops/XferDB/registry"
 	"github.com/spf13/cobra"
@@ -61,6 +62,12 @@ var projectCreateCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("parse --target: %w", err)
 		}
+		if err := applyAuthFlags(cmd, "source", &srcCfg); err != nil {
+			return err
+		}
+		if err := applyAuthFlags(cmd, "target", &tgtCfg); err != nil {
+			return err
+		}
 
 		// batch-size/table-workers: CLI flag wins if the user passed it; otherwise
 		// fall back through env var / config file defaults before the built-in floor.
@@ -98,6 +105,21 @@ func init() {
 	projectCreateCmd.Flags().StringP("description", "d", "", "Project description")
 	projectCreateCmd.Flags().Int("batch-size", 1000, "Rows per batch (higher = faster, more memory)")
 	projectCreateCmd.Flags().Int("table-workers", 1, "Default number of tables to migrate concurrently")
+	for _, side := range []string{"source", "target"} {
+		projectCreateCmd.Flags().String(side+"-auth", "", "How the "+side+" login is authenticated: password (default) or aws_iam (AWS RDS/Aurora IAM, PostgreSQL and MySQL: a token signed with this server's AWS credentials; leave the password out of the DSN)")
+		projectCreateCmd.Flags().String(side+"-aws-region", "", "AWS region for --"+side+"-auth aws_iam (default: the region an RDS endpoint names, else AWS_REGION)")
+	}
+}
+
+// applyAuthFlags sets cfg's auth method from --<side>-auth and
+// --<side>-aws-region.
+func applyAuthFlags(cmd *cobra.Command, side string, cfg *adapters.ConnectionConfig) error {
+	cfg.AuthMethod, _ = cmd.Flags().GetString(side + "-auth")
+	cfg.AWSRegion, _ = cmd.Flags().GetString(side + "-aws-region")
+	if err := iam.Check(*cfg); err != nil {
+		return fmt.Errorf("--%s: %w", side, err)
+	}
+	return nil
 }
 
 // createProject POSTs a new project to the API and returns its ID.

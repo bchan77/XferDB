@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/adapters/iam"
 	"gitea.homelab.local/nextdevops/XferDB/registry"
 	"gitea.homelab.local/nextdevops/XferDB/validate"
 )
@@ -293,6 +294,9 @@ func validateConnConfig(prefix string, c adapters.ConnectionConfig) error {
 		}
 	default:
 		return fmt.Errorf("%s.type %q is not a supported adapter (postgres, yugabyte, mysql, mariadb, mongodb, sqlite, oracle)", prefix, c.Type)
+	}
+	if err := iam.Check(c); err != nil {
+		return fmt.Errorf("%s: %w", prefix, err)
 	}
 	return nil
 }

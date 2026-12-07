@@ -21,7 +21,7 @@ func NewSource() adapters.SourceAdapter {
 }
 
 func (s *Source) Connect(ctx context.Context, config adapters.ConnectionConfig) error {
-	db, err := sql.Open("mysql", buildDSN(config))
+	db, err := openDB(ctx, config, buildDSN(config))
 	if err != nil {
 		return fmt.Errorf("mysql open: %w", err)
 	}

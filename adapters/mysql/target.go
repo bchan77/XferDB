@@ -42,7 +42,7 @@ func (t *Target) EnableCopy() {
 }
 
 func (t *Target) Connect(ctx context.Context, config adapters.ConnectionConfig) error {
-	db, err := sql.Open("mysql", targetDSN(buildDSN(config)))
+	db, err := openDB(ctx, config, targetDSN(buildDSN(config)))
 	if err != nil {
 		return fmt.Errorf("mysql open: %w", err)
 	}

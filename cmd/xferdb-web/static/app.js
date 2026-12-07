@@ -217,6 +217,22 @@ function mongoFieldsHTML(prefix, cfg) {
   `;
 }
 
+// Database types an AWS IAM login (auth_method aws_iam) is offered for.
+const iamTypes = ['postgres', 'mysql'];
+
+// wireAuth shows the AWS region and hides the password while the
+// Authentication select is on AWS IAM.
+function wireAuth(container, prefix) {
+  const sel = container.querySelector(`#${prefix}-auth`);
+  if (!sel) return;
+  const sync = () => {
+    const iam = sel.value === 'aws_iam';
+    for (const id of ['awsregion-wrap', 'awshint']) container.querySelector(`#${prefix}-${id}`).hidden = !iam;
+    container.querySelector(`#${prefix}-password-wrap`).hidden = iam;
+  };
+  sel.addEventListener('change', sync);
+}
+
 function subFieldsHTML(prefix, type, cfg, isTarget) {
   cfg = cfg || {};
   if (type === 'sqlite') {
@@ -230,14 +246,31 @@ function subFieldsHTML(prefix, type, cfg, isTarget) {
   // Server and login first, then the database: once those are filled in,
   // "Load databases" lists the server's databases to pick from.
   const hasPassword = !!cfg.password;
+  const iamOK = iamTypes.includes(type);
+  const awsIAM = iamOK && cfg.auth_method === 'aws_iam';
   return `
     <div class="field-row">
       <div><label>Host</label><input type="text" id="${prefix}-host" value="${esc(cfg.host || '')}" placeholder="localhost"></div>
       <div><label>Port</label><input type="number" id="${prefix}-port" value="${cfg.port || ''}" placeholder="${defaultPort(type)}"></div>
     </div>
+    ${iamOK ? `
+    <div class="field-row">
+      <div>
+        <label>Authentication</label>
+        <select id="${prefix}-auth">
+          <option value="" ${!awsIAM ? 'selected' : ''}>Password</option>
+          <option value="aws_iam" ${awsIAM ? 'selected' : ''}>AWS IAM (RDS / Aurora)</option>
+        </select>
+      </div>
+      <div id="${prefix}-awsregion-wrap" ${awsIAM ? '' : 'hidden'}>
+        <label>AWS region</label>
+        <input type="text" id="${prefix}-awsregion" value="${esc(cfg.aws_region || '')}" placeholder="from the RDS endpoint">
+      </div>
+    </div>
+    <div class="hint" id="${prefix}-awshint" ${awsIAM ? '' : 'hidden'}>Signs each login with the AWS credentials the XferDB server runs with (environment, profile, or instance/pod role); they need <code>rds-db:connect</code> for this user.</div>` : ''}
     <div class="field-row">
       <div><label>Username</label><input type="text" id="${prefix}-username" value="${esc(cfg.username || '')}"></div>
-      <div>
+      <div id="${prefix}-password-wrap" ${awsIAM ? 'hidden' : ''}>
         <label>Password</label>
         <input type="password" id="${prefix}-password" placeholder="${hasPassword ? 'leave blank to keep current password' : ''}">
       </div>
@@ -489,6 +522,7 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
   typeSel.addEventListener('change', () => {
     container.querySelector(`#${prefix}-sub`).innerHTML = subFieldsHTML(prefix, typeSel.value, {}, isTarget);
     wireDbPicker(container, prefix, container.read, opts);
+    wireAuth(container, prefix);
     wireSchemaPicker(container, prefix, container.read, opts);
   });
   container.read = () => {
@@ -522,13 +556,16 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
       const dsn = buildMongoURI(host, port, username, password, database, tls);
       return { type: t, dsn, host, port, database, username, password, ssl_mode: tls ? 'require' : '' };
     }
+    const authMethod = iamTypes.includes(t) ? g(`${prefix}-auth`) : '';
     return {
       type: t,
       host: g(`${prefix}-host`).trim(),
       port: parseInt(g(`${prefix}-port`), 10) || 0,
       database: g(`${prefix}-database`).trim(),
       username: g(`${prefix}-username`).trim(),
-      password: g(`${prefix}-password`),
+      password: authMethod ? '' : g(`${prefix}-password`),
+      auth_method: authMethod,
+      aws_region: authMethod ? g(`${prefix}-awsregion`).trim() : '',
       ssl_mode: g(`${prefix}-sslmode`) || '',
       schema: isPgFamily(t) || t === 'oracle' ? g(`${prefix}-schema`).trim() : '',
       dsn: '',
@@ -536,6 +573,7 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
     };
   };
   wireDbPicker(container, prefix, container.read, opts);
+  wireAuth(container, prefix);
   wireSchemaPicker(container, prefix, container.read, opts);
 }
 
@@ -760,7 +798,8 @@ function connSummaryHTML(cfg) {
     if (cfg.port) rows.push(['Port', cfg.port]);
     if (cfg.database) rows.push(['Database', cfg.database]);
     if (cfg.username) rows.push(['Username', cfg.username]);
-    rows.push(['Password', cfg.password ? '•'.repeat(10) : '(none set)']);
+    if (cfg.auth_method === 'aws_iam') rows.push(['Authentication', `AWS IAM${cfg.aws_region ? ` (${cfg.aws_region})` : ''}`]);
+    else rows.push(['Password', cfg.password ? '•'.repeat(10) : '(none set)']);
     if (cfg.ssl_mode) rows.push(['SSL mode', cfg.ssl_mode]);
     if (isPgFamily(cfg.type)) rows.push(['Schema', cfg.schema || '(all schemas)']);
     if (cfg.type === 'oracle' && cfg.mining_dsn) rows.push(['Mining connection', redactMongoURI(cfg.mining_dsn)]);

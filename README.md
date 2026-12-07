@@ -642,6 +642,37 @@ oracle://user:pass@host:2484/ORCLPDB1?SSL=true      # TLS
 >
 > **MongoDB:** when the URI names a database but the user is defined in `admin`, add `?authSource=admin`, or authentication fails.
 
+### AWS IAM sign-in (RDS and Aurora)
+
+PostgreSQL and MySQL on RDS or Aurora can sign in with IAM database authentication instead of a
+password. Leave the password out, and set `auth_method: aws_iam`: in the config file, with
+`--source-auth aws_iam` / `--target-auth aws_iam` on `project create`, or under
+*Authentication* in the web UI.
+
+```bash
+xferdb project create -n from-rds \
+  --source 'postgres://iam_user@mydb.abc123.us-east-1.rds.amazonaws.com:5432/app' --source-auth aws_iam \
+  --target 'postgres://user:pass@target-host:5432/app'
+```
+
+- **Signing.** `xferdb server` signs a token for each new connection with the AWS credentials it
+  finds: environment variables, `AWS_PROFILE`, web identity (EKS service accounts), or an EC2,
+  ECS or Lambda role. The token is valid for 15 minutes, which only matters when a connection
+  opens, so long migrations aren't cut off.
+- **Region.** The region is `aws_region` / `--source-aws-region`, else the one the RDS endpoint
+  names, else `AWS_REGION`.
+- **AWS side.** The AWS identity needs `rds-db:connect` on
+  `arn:aws:rds-db:<region>:<account>:dbuser:<DbiResourceId>/<user>`, and the instance needs IAM
+  database authentication turned on.
+- **Database user.** PostgreSQL: `GRANT rds_iam TO <user>`. MySQL:
+  `CREATE USER <user> IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
+- **TLS.** RDS only accepts IAM sign-ins over TLS. PostgreSQL's `ssl_mode` defaults to `require`.
+  MySQL uses TLS without checking the certificate, since RDS's CA isn't in the system's trust
+  store; set `ssl_mode: verify-full` to check it against the system's CAs.
+- **Schema.** A PostgreSQL-to-PostgreSQL migration that signs in this way creates the target
+  schema through XferDB's adapters, not pg_dump.
+- **Not yet:** Google Cloud SQL and Azure sign-in.
+
 ---
 
 ## Preflight error hints
@@ -653,6 +684,7 @@ XferDB detects common connection problems and gives actionable hints:
 | `database does not exist` | Create the database first: `CREATE DATABASE name;` — or, for the target, click *Create database* in the web UI |
 | `SSL off` / `pg_hba.conf` | Add `?sslmode=require` to the DSN |
 | `authentication failed` | Check username and password |
+| `authentication failed` with `aws_iam` | The AWS identity needs `rds-db:connect` for the user, the instance needs IAM authentication turned on, and the user needs `rds_iam` (PostgreSQL) or `AWSAuthenticationPlugin` (MySQL) |
 | `connection refused` | Check host, port, and that the server is running |
 | `i/o timeout` | Check firewall rules or network connectivity |
 | `ORA-01017` (Oracle) | Check username and password (case-sensitive) |
@@ -904,6 +936,8 @@ go build -o xferdb ./cmd/xferdb
 - [x] Live migration from Oracle (LogMiner; 21c, 23ai)
 - [x] Live migration from Oracle 19c (mining from the root container, #196; tested on 23ai's root, no 19c image yet)
 - [ ] MongoDB target adapter
+- [x] AWS IAM sign-in for RDS and Aurora (PostgreSQL, MySQL; #107)
+- [ ] Google Cloud SQL and Azure sign-in (#107)
 - [x] Web UI (projects, live table browser, migration status/controls, schema editor for every adapter pairing)
 - [ ] WebSocket live progress
 - [ ] Scheduled / repeated migrations
