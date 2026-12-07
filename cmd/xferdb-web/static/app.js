@@ -343,9 +343,29 @@ function oracleFieldsHTML(prefix, cfg) {
         ${schemaPickerHTML(prefix, cfg.schema, "the login's own schema")}
         <div class="hint">The schema (user) whose tables are migrated. Upper-case table and column names arrive in lower case.</div>
       </div>
-      <div></div>
+      <div>
+        <label>Mining connection ${betaBadge()}</label>
+        <input type="text" id="${prefix}-miningdsn" value="" autocomplete="off"
+          placeholder="${cfg.mining_dsn ? 'set: leave blank to keep it' : 'oracle://C##USER:password@host:1521/CDB_SERVICE'}">
+        ${cfg.mining_dsn ? `<div class="checkbox-row"><input type="checkbox" id="${prefix}-miningclear"><label for="${prefix}-miningclear">Remove the mining connection</label></div>` : ''}
+        <div class="hint">Live migration only, for Oracle 19c, where a pluggable database can't run LogMiner: a common user (C##…) in the root container (CDB$ROOT). Host and port default to the ones above.</div>
+      </div>
     </div>
   `;
+}
+
+// oracleMining: an Oracle source's mining connection (#196). The stored one
+// isn't shown back (it holds a password): leaving the box blank leaves
+// mining_dsn out of the request, which keeps it; the checkbox sends "" to
+// remove it.
+function oracleMining(type, prefix) {
+  if (type !== 'oracle') return {};
+  const box = document.getElementById(`${prefix}-miningdsn`);
+  if (!box) return {};
+  const clear = document.getElementById(`${prefix}-miningclear`);
+  if (clear && clear.checked) return { mining_dsn: '' };
+  const v = box.value.trim();
+  return v ? { mining_dsn: v } : {};
 }
 
 // schemaPickerHTML: the Schema text box with a "Load schemas" button, which
@@ -549,6 +569,7 @@ function mountConnEditor(container, prefix, cfg, isTarget, opts = {}) {
       ssl_mode: g(`${prefix}-sslmode`) || '',
       schema: isPgFamily(t) || t === 'oracle' ? g(`${prefix}-schema`).trim() : '',
       dsn: '',
+      ...oracleMining(t, prefix),
     };
   };
   wireDbPicker(container, prefix, container.read, opts);
@@ -781,6 +802,7 @@ function connSummaryHTML(cfg) {
     else rows.push(['Password', cfg.password ? '•'.repeat(10) : '(none set)']);
     if (cfg.ssl_mode) rows.push(['SSL mode', cfg.ssl_mode]);
     if (isPgFamily(cfg.type)) rows.push(['Schema', cfg.schema || '(all schemas)']);
+    if (cfg.type === 'oracle' && cfg.mining_dsn) rows.push(['Mining connection', redactMongoURI(cfg.mining_dsn)]);
   }
   return `<table class="kv">${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>`;
 }

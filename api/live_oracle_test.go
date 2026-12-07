@@ -167,7 +167,7 @@ func runLiveOracle(t *testing.T, dsn string, target map[string]any, openTarget f
 	}
 	post(t, hs.URL+"/api/v1/projects", map[string]any{
 		"name":          fmt.Sprintf("olive-%d", time.Now().UnixNano()),
-		"source_config": map[string]any{"type": "oracle", "dsn": dsn},
+		"source_config": map[string]any{"type": "oracle", "dsn": dsn, "mining_dsn": os.Getenv("XFERDB_TEST_ORACLE_MINING")},
 		"target_config": target,
 		// Readiness checks these, not every table in the schema.
 		"transfer_config": map[string]any{"tables": []string{"lv_items", "lv_lines"}},
@@ -413,7 +413,7 @@ func TestLiveOracleUndecodableFails(t *testing.T) {
 	}
 	post(t, hs.URL+"/api/v1/projects", map[string]any{
 		"name":            fmt.Sprintf("operm-%d", time.Now().UnixNano()),
-		"source_config":   map[string]any{"type": "oracle", "dsn": dsn},
+		"source_config":   map[string]any{"type": "oracle", "dsn": dsn, "mining_dsn": os.Getenv("XFERDB_TEST_ORACLE_MINING")},
 		"target_config":   map[string]any{"type": "sqlite", "dsn": filepath.Join(dir, "target.db")},
 		"transfer_config": map[string]any{"tables": []string{"lv_perm"}},
 	}, http.StatusCreated, &p)

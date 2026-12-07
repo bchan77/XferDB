@@ -28,6 +28,12 @@ type ConnectionConfig struct {
 	// AWSRegion is the region aws_iam signs for; empty takes the one an RDS
 	// endpoint names, else the AWS config's.
 	AWSRegion string `json:"aws_region,omitempty" yaml:"aws_region,omitempty"`
+	// MiningDSN is an Oracle source's LogMiner connection for a live
+	// migration (#196): an oracle:// DSN to the root container (CDB$ROOT)
+	// as a common user, for a database whose pluggable databases can't run
+	// LogMiner themselves (19c). Its host and port default to the source's.
+	// Other adapters ignore it.
+	MiningDSN string `json:"mining_dsn,omitempty" yaml:"mining_dsn,omitempty"`
 }
 
 // ErrorPolicy defines how transfer errors are handled.

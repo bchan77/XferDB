@@ -113,8 +113,7 @@ How it differs from PostgreSQL:
   it to another shard) is applied as one change. Chunk migrations between
   shards aren't changes and are never copied.
 
-**Or source: Oracle 21c or 23ai** (12c to 19c need mining from the root
-container, which isn't supported yet: #196), with:
+**Or source: Oracle 19c, 21c or 23ai**, with:
 
 | Requirement | How to set it |
 |---|---|
@@ -124,8 +123,46 @@ container, which isn't supported yet: #196), with:
 | Flashback queries on the migrated tables | Free on the login's own tables; otherwise `GRANT FLASHBACK ON <table> TO xferdb;` (or `FLASHBACK ANY TABLE`). |
 | A primary key on every migrated table, of a type the stream can carry | `NUMBER`, `FLOAT`, `CHAR`, `VARCHAR2`, `DATE`, `TIMESTAMP` (without time zone) or `RAW` key columns. |
 | No columns LogMiner can't decode | LogMiner reports every change to a table with a native `JSON` column as *UNSUPPORTED* (seen on 23ai). Readiness fails such tables; leave them out of the live migration and migrate them offline, or store the documents as `CLOB`/`BLOB` with an `IS JSON` check. If one is streamed anyway, its first committed change fails the migration with the table's name instead of being lost. |
+| On 19c: a mining connection to the root container | A pluggable database can run LogMiner only from 21c on. On 19c, give the source a **mining connection**: a common user in `CDB$ROOT` (see [Mining from the root container](#mining-from-the-root-container)). |
 | On 21c: `archive_lag_target` | 21c mines only archived logs from inside a pluggable database, so changes arrive when the current log is archived. `ALTER SYSTEM SET archive_lag_target = 60;` (in the root container) bounds that to a minute. 23ai reads the online log, so changes arrive within seconds. |
 | Recommended: archived logs kept longer than any outage | XferDB keeps nothing on the source, so it can only resume from redo still there. Don't let RMAN delete archived logs the migration hasn't read: readiness and the migration page show how far back the redo goes. |
+
+### Mining from the root container
+
+On 19c, a pluggable database can't run LogMiner: it runs in the root
+container (`CDB$ROOT`) as a common user. Make one, as SYSDBA in the root:
+
+```sql
+CREATE USER C##XFERDB IDENTIFIED BY <password> CONTAINER=ALL;
+GRANT CREATE SESSION, SET CONTAINER, LOGMINING, SELECT ANY TRANSACTION,
+      SELECT ANY DICTIONARY TO C##XFERDB CONTAINER=ALL;
+GRANT EXECUTE ON DBMS_LOGMNR TO C##XFERDB CONTAINER=ALL;
+```
+
+Then set it as the source's **mining connection**, an `oracle://` DSN to the
+CDB's own service (`ORCLCDB`, `FREE`, ...); the `#` of a common user's name
+is written `%23`. Host and port default to the source's:
+
+- Web UI: *Mining connection* in the Oracle source's settings. The stored
+  value isn't shown back: leave the box blank to keep it, or tick *Remove*.
+- CLI: `xferdb project create ... --source-mining 'oracle://C%23%23XFERDB:<password>@/ORCLCDB'`.
+- API and config files: `mining_dsn` in `source_config`. A `PUT
+  /projects/:id` that leaves `mining_dsn` out keeps the stored one; `""`
+  removes it.
+
+The source connection stays on the pluggable database: the copy, the row
+read-backs and the redo retention checks go through it as before. The mining
+connection adds the online and archived redo logs that hold each window
+itself and keeps only the changes of the source's pluggable database, so
+changes arrive within seconds, as on 23ai. Readiness tries it and says what
+is wrong: not the root container, another database, a privilege missing.
+On 19c without one, readiness explains that it is needed.
+
+A non-CDB database (19c and earlier can still be one) needs no mining
+connection: the source connection adds the logs itself.
+
+Tested on 23ai Free (whose root container mines the same way); we have no
+19c image to test with yet.
 
 How it differs from PostgreSQL:
 
@@ -424,7 +461,7 @@ with the oplog, so it doesn't fall out of the window just by waiting.
 ## Limitations
 
 - The source must be PostgreSQL, YugabyteDB, MongoDB (replica set or sharded
-  cluster) or Oracle 21c/23ai (not RAC, and not 19c yet: #196). MySQL sources
+  cluster) or Oracle 19c/21c/23ai (not RAC; 19c through a mining connection, untested on a real 19c). MySQL sources
   are planned.
 - Every migrated table needs a primary key (a MongoDB collection always has
   one, `_id`).

@@ -49,6 +49,15 @@ var projectCreateCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("parse --source: %w", err)
 		}
+		if mining, _ := cmd.Flags().GetString("source-mining"); mining != "" {
+			if srcCfg.Type != "oracle" {
+				return fmt.Errorf("--source-mining is for an Oracle source")
+			}
+			if !strings.HasPrefix(strings.ToLower(mining), "oracle://") {
+				return fmt.Errorf("--source-mining: want oracle://C##USER:password@host:1521/CDB_SERVICE")
+			}
+			srcCfg.MiningDSN = mining
+		}
 		tgtCfg, err := registry.ParseConnectionString(tgtDSN)
 		if err != nil {
 			return fmt.Errorf("parse --target: %w", err)
@@ -92,6 +101,7 @@ func init() {
 	projectCreateCmd.Flags().StringP("name", "n", "", "Project name")
 	projectCreateCmd.Flags().String("source", "", "Source database DSN (postgres://, yugabyte://, mysql://, sqlite://, mongodb://, oracle://user:pw@host:1521/SERVICE[?schema=NAME])")
 	projectCreateCmd.Flags().String("target", "", "Target database DSN")
+	projectCreateCmd.Flags().String("source-mining", "", "Oracle live migration: LogMiner connection to the root container as a common user, oracle://C##USER:pw@host:1521/CDB_SERVICE (Oracle 19c, where a pluggable database can't run LogMiner); host and port default to --source's")
 	projectCreateCmd.Flags().StringP("description", "d", "", "Project description")
 	projectCreateCmd.Flags().Int("batch-size", 1000, "Rows per batch (higher = faster, more memory)")
 	projectCreateCmd.Flags().Int("table-workers", 1, "Default number of tables to migrate concurrently")
