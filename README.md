@@ -429,6 +429,10 @@ xferdb migrate --recreate-schema --exclude-columns users.password_hash,users.ssn
 xferdb migrate --recreate-schema --where "orders: created_at >= '2024-01-01'" --where "users: status = 'active'"
 xferdb migrate --tables orders --where "id % 10 = 0"     # one --tables table: the table can be left out
 
+# Change values on the way (table.column=rule; repeat per column)
+xferdb migrate --recreate-schema --transform users.email=sha256 --transform users.phone=null \
+  --transform users.nick=default:anon --transform orders.memo=set:REDACTED
+
 # Validation (default: after the migration, at L2)
 xferdb migrate --validation per_table        # validate each table as soon as it is copied
 xferdb migrate --validation-level L3 --validation-sample 10
@@ -502,6 +506,7 @@ xferdb list
 | Selective tables | `xferdb migrate --tables t1,t2` | Only migrate the named tables; all others are skipped. Supports `schema.table` notation. |
 | Exclude columns | `xferdb migrate --exclude-columns users.ssn,users.password_hash` | Leaves the named columns out: the target table is created without them, their values are never written, and validation doesn't compare them. Indexes, foreign keys and CHECK constraints that use one are left out too (the summary lists them as missing). A primary key column can't be excluded, and a name that matches no table or column fails the run before it copies. Saved per project as `transfer_config.exclude_columns` (`{"users": ["ssn"]}`); the flag replaces it for one run. Not with `--live`. The target table is only made without the columns when XferDB creates it: run with `--recreate-schema` whenever the list changes. An excluded column an existing target table still has keeps its old values (new rows get NULL), and validation fails the table with "columns only in target". |
 | Row filters | `xferdb migrate --where "orders: created_at >= '2024-01-01'"` | Copies only the rows a condition matches. The condition is SQL in the source's own dialect, one per table (`table: condition`; just the condition when `--tables` names one table), and is applied everywhere XferDB reads that table — counts, batches, PK segments, validation — by reading from `(SELECT * FROM table WHERE condition)`. A semicolon, comment, or unbalanced quote or parenthesis is refused, and each condition is tried with a `COUNT(*)` before anything is copied. Saved per project as `transfer_config.row_filters` (`{"orders": "status = 'active'"}`); the flag replaces it for one run. PostgreSQL, YugabyteDB, MySQL/MariaDB, Oracle and SQLite sources; not MongoDB, not `--live`. Rows already in the target that the condition doesn't match stay there and make validation fail, so use `--recreate-schema` or `--truncate`. |
+| Value transforms | `xferdb migrate --transform users.email=sha256` | Changes a column's values on the way to the target, with one rule per column: `sha256` (a text value's hex SHA-256, unsalted, so the same value gives the same hash in every table; a shorter `varchar(n)`/`char(n)` is made 64 wide), `null`, `default:<value>` (only NULLs are replaced) or `set:<value>` (every value). The rules are applied to each batch before it is written, so they work for every source and target, MongoDB included. Validation applies them to the source values before comparing, so a transformed table passes L2, and an L3 diff shows masked values. Foreign keys and CHECK constraints that use a transformed column are left out of the target. Refused: a primary key column; `sha256` on a column that isn't text; `null` on a NOT NULL column; `default`/`set` on a column in a unique index; `--live`. Saved per project as `transfer_config.transforms` (`{"users": {"email": "sha256"}}`); the flag replaces it for one run. A target table made by an earlier run keeps its old column widths, so use `--recreate-schema` when adding `sha256`. |
 | Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. |
 | Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. A MongoDB collection is split into `_id` ranges from a sample of its `_id`s, each range checkpointed. |
 | Async pipeline | `xferdb migrate --async-pipeline` | Decouples reading and writing with buffered channels. Readers fetch the next batch while writers flush the previous one. Combine with `--bulk-copy` for best throughput. |
@@ -934,6 +939,7 @@ go build -o xferdb ./cmd/xferdb
 - [x] Selective table migration (`--tables`)
 - [x] Column exclusion (`--exclude-columns`, #106)
 - [x] Row filters (`--where`, #106)
+- [x] Value transforms (`--transform`, #106)
 - [x] Structured server logging (`--log-file`, `--log-level`)
 - [x] MongoDB source adapter with schema inference
 - [x] Async pipeline mode (`--async-pipeline`)

@@ -67,6 +67,10 @@ type TransferConfig struct {
 	// (#106): only the rows it matches are copied and validated. Relational
 	// sources only. See rowfilter.go.
 	RowFilters map[string]string `json:"row_filters,omitempty" yaml:"row_filters"`
+	// Transforms gives, per table and column, a rule that changes the
+	// column's values on the way to the target (#106): sha256, null,
+	// default:<value> or set:<value>. See transform.go.
+	Transforms map[string]map[string]string `json:"transforms,omitempty" yaml:"transforms"`
 
 	// Validation decides when a finished migration is validated on its own:
 	// "after" (the default when empty) or "off". ValidationLevel is the check

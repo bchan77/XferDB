@@ -74,6 +74,15 @@ tables that did complete are still validated.`,
 				return fmt.Errorf("--where can't be used with --live: a live migration copies every row")
 			}
 		}
+		if cmd.Flags().Changed("transform") {
+			specs, _ := cmd.Flags().GetStringArray("transform")
+			if _, err := adapters.ParseTransformSpecs(specs); err != nil {
+				return err
+			}
+			if liveMode {
+				return fmt.Errorf("--transform can't be used with --live: a live migration copies values as they are")
+			}
+		}
 		if skipValidation {
 			if cmd.Flags().Changed("validation") && validationMode != validate.ModeOff {
 				return fmt.Errorf("--skip-validation conflicts with --validation %s", validationMode)
@@ -214,6 +223,7 @@ func init() {
 	migrateCmd.Flags().Bool("bulk-copy", false, "Use the target's fast bulk-load path for writes — postgres: COPY, mysql: LOAD DATA LOCAL INFILE, sqlite: batched inserts (faster; combine with --truncate or --recreate-schema)")
 	migrateCmd.Flags().String("tables", "", "Comma-separated list of tables to migrate (e.g. orders,public.customers)")
 	migrateCmd.Flags().StringArray("where", nil, "Copy only the rows a condition matches, in the source's SQL: \"table: condition\", or just the condition with a single --tables table; repeat for more tables (replaces the project's row_filters; relational sources; not with --live)")
+	migrateCmd.Flags().StringArray("transform", nil, "Change a column's values on the way to the target: table.column=rule, rule one of sha256, null, default:<value> (a NULL becomes value), set:<value>; repeat for more columns (replaces the project's transforms; not with --live)")
 	migrateCmd.Flags().String("exclude-columns", "", "Comma-separated table.column list of columns to leave out of this run, e.g. users.password_hash,users.ssn (replaces the project's exclude_columns; not with --live)")
 	migrateCmd.Flags().Bool("accurate-counts", false, "Use accurate row counts instead of estimates (slower for MongoDB but shows correct progress)")
 	migrateCmd.Flags().Bool("async-pipeline", false, "Overlap reading and writing for faster throughput (reads batch N+1 while writing batch N)")
@@ -542,6 +552,12 @@ func transferRequest(flags *pflag.FlagSet, loader *config.Loader) map[string]any
 	if flags.Changed("where") {
 		// Checked in RunE.
 		req["row_filters"], _ = whereFilters(flags)
+	}
+
+	if flags.Changed("transform") {
+		// Checked in RunE.
+		specs, _ := flags.GetStringArray("transform")
+		req["transforms"], _ = adapters.ParseTransformSpecs(specs)
 	}
 
 	// Per run, always sent.

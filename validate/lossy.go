@@ -102,9 +102,19 @@ func lossyRule(fromType, toType, target string) convertFn {
 	return nil
 }
 
+// sourceValue is a source value of column c as the migration wrote it,
+// before the target stored it: with the column's transform applied.
+func sourceValue(v interface{}, c column) interface{} {
+	if c.xform != nil {
+		return c.xform(v)
+	}
+	return v
+}
+
 // intended returns the canonical value the migration meant to store for a
 // source value of column c, and whether a lossy plan conversion changed it.
 func intended(v interface{}, c column) (string, bool) {
+	v = sourceValue(v, c)
 	canon := canonicalize(v, c)
 	if c.lossy == nil || v == nil {
 		return canon, false

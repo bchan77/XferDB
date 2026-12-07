@@ -287,6 +287,7 @@ func (h *ValidationsHandler) StartValidation(w http.ResponseWriter, r *http.Requ
 	if cfg, ok, err := h.DB.GetRunConfig(r.Context(), migrationID); err == nil && ok {
 		p.TransferConfig.ExcludeColumns = cfg.ExcludeColumns
 		p.TransferConfig.RowFilters = cfg.RowFilters
+		p.TransferConfig.Transforms = cfg.Transforms
 	}
 
 	v, err := h.start(r.Context(), migrationID, p, level, sample, body.Tables)

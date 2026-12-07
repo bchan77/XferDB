@@ -5,6 +5,25 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Change values on the way** (#106). `xferdb migrate --transform users.email=sha256 --transform
+  users.nick=default:anon` (repeat per column), or `transforms` (`{"users": {"email": "sha256"}}`) in a
+  project's transfer settings or a run's request body. The rules:
+  - `sha256`: masks a text value as its hex SHA-256, unsalted. The same value always gives the same hash,
+    so a masked column can still be joined or grouped by. A shorter `varchar(n)`/`char(n)` column is
+    made 64 wide.
+  - `null`: blanks the column.
+  - `default:<value>`: replaces only NULLs.
+  - `set:<value>`: replaces every value.
+
+  The engine applies the rules to each batch, so they work for every source and target, MongoDB
+  included. Validation applies them to the source before comparing, so a transformed table still
+  passes L2, and L3 shows masked values, not the originals. Foreign keys and CHECK constraints that use
+  a transformed column are left out of the target. Refused before the copy:
+  - a primary key column;
+  - `sha256` on a column that isn't text;
+  - `null` on a NOT NULL column;
+  - `default`/`set` on a column in a unique index;
+  - `--live`.
 - **Copy only some rows** (#106). `xferdb migrate --where "orders: created_at >= '2024-01-01'"` (repeat per
   table; with a single `--tables` table the `table:` part can be left out), or `row_filters`
   (`{"orders": "status = 'active'"}`) in a project's transfer settings or a run's request body, copies only

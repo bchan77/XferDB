@@ -90,6 +90,8 @@ func CheckLive(cfg adapters.TransferConfig) error {
 		return errors.New("a live migration copies every column: exclude_columns can't be used")
 	case len(cfg.RowFilters) > 0:
 		return errors.New("a live migration copies every row: row_filters can't be used")
+	case len(cfg.Transforms) > 0:
+		return errors.New("a live migration copies values as they are: transforms can't be used")
 	}
 	return nil
 }
@@ -220,7 +222,7 @@ func nativeSchemaFor(project *adapters.Project, plan []state.SchemaPlanRow) bool
 	if iam.Enabled(project.SourceConfig) || iam.Enabled(project.TargetConfig) {
 		return false
 	}
-	if !adapters.PostgresFamily(project.SourceConfig.Type) || !adapters.PostgresFamily(project.TargetConfig.Type) || len(plan) > 0 || len(project.TransferConfig.ExcludeColumns) > 0 || !hasPgTools() {
+	if !adapters.PostgresFamily(project.SourceConfig.Type) || !adapters.PostgresFamily(project.TargetConfig.Type) || len(plan) > 0 || len(project.TransferConfig.ExcludeColumns) > 0 || len(project.TransferConfig.Transforms) > 0 || !hasPgTools() {
 		return false
 	}
 	_, ok := pgDumpSchemaArgs(project.SourceConfig, project.TargetConfig)
