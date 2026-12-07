@@ -5,6 +5,16 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Oracle 19c live migration: mining from the root container** (beta, #196). On 19c a pluggable
+  database can't run LogMiner, so an Oracle source can now have a *mining connection*: a common
+  user (`C##...`) in `CDB$ROOT`. The stream mines there, adding the online and archived redo logs
+  for each window itself, and keeps only the source PDB's changes (`SRC_CON_NAME`), while the copy
+  and the row read-backs stay on the PDB connection. Set it with *Mining connection* in the Oracle
+  source's settings, `xferdb project create --source-mining <DSN>`, or `mining_dsn` in
+  `source_config` (a `PUT` without it keeps the stored one; `""` removes it). Readiness tries
+  mining through it and says when it is on the wrong container or database or lacks a
+  privilege, and on 19c without one, that one is needed. A non-CDB database adds the logs from
+  the source connection. Tested on 23ai's root container; no 19c image to test with yet.
 - **Several workers per MongoDB collection.** `--segment-workers` (the *Segment workers*
   setting) now works for MongoDB sources: a collection is cut into `_id` ranges of about equal
   size, from a sample of its `_id`s, and the ranges are copied at once, so the largest collection

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"gitea.homelab.local/nextdevops/XferDB/logring"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -127,13 +128,28 @@ func (h *ProjectsHandler) UpdateProject(w http.ResponseWriter, r *http.Request) 
 		// settings wholesale; omit it to leave them unchanged.
 		TransferConfig *adapters.TransferConfig `json:"transfer_config"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "read body: "+err.Error())
+		return
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
 		return
 	}
 	if body.Name == "" {
 		writeError(w, http.StatusBadRequest, "name is required")
 		return
+	}
+	// An Oracle source's mining connection (#196) holds a password, so the
+	// settings form doesn't show it back: a body without source_config's
+	// mining_dsn keeps the stored one (same source type), and "" removes it.
+	var present struct {
+		SourceConfig map[string]json.RawMessage `json:"source_config"`
+	}
+	_ = json.Unmarshal(raw, &present)
+	if _, ok := present.SourceConfig["mining_dsn"]; !ok && body.SourceConfig.Type == existing.SourceConfig.Type {
+		body.SourceConfig.MiningDSN = existing.SourceConfig.MiningDSN
 	}
 
 	if body.SourceConfig.Password == "" {

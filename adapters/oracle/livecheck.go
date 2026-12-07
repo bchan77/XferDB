@@ -56,22 +56,44 @@ func (s *Source) LiveChecks(ctx context.Context, tables []string) ([]adapters.Li
 		}
 	}
 
-	// Mining is what the privileges are for, so mine: a window of no
-	// length, which also tells whether this database mines its online redo
-	// or, per PDB before 23ai, archived logs only.
+	// Mining is what the privileges are for, so mine where the stream will
+	// (#196): a window of no length, which also tells whether this database
+	// mines its online redo or, per PDB before 23ai, archived logs only.
 	archivedOnly := false
-	mineErr := s.tryMining(ctx)
-	if isOracleError(mineErr, 1291) {
-		archivedOnly, mineErr = true, nil
-	}
-	if mineErr != nil {
-		add(adapters.LiveCheck{Name: "can run LogMiner", Detail: mineErr.Error(), Fix: privilegesFix(user)})
-	} else {
-		detail := "LogMiner runs from this connection"
-		if cdb == "YES" {
-			detail += " (inside the pluggable database)"
+	plan, planErr := planMining(ctx, s)
+	defer plan.close()
+	switch {
+	case planErr != nil:
+		add(adapters.LiveCheck{Name: "can run LogMiner", Detail: planErr.Error(), Fix: rootPrivilegesFix(miningUser(s.config))})
+	case plan.root != nil:
+		if err := plan.root.tryMining(ctx, true); err != nil {
+			add(adapters.LiveCheck{Name: "can run LogMiner", Detail: "in CDB$ROOT, through the mining connection: " + err.Error(), Fix: rootPrivilegesFix(miningUser(s.config))})
+		} else {
+			add(adapters.LiveCheck{Name: "can run LogMiner", OK: true,
+				Detail: fmt.Sprintf("LogMiner runs in CDB$ROOT through the mining connection (%s), keeping %s's changes", miningUser(s.config), plan.container)})
 		}
-		add(adapters.LiveCheck{Name: "can run LogMiner", OK: true, Detail: detail})
+	default:
+		version := s.majorVersion(ctx)
+		mineErr := s.tryMining(ctx, plan.addLogs)
+		if isOracleError(mineErr, 1291) && !plan.addLogs {
+			archivedOnly, mineErr = true, nil
+		}
+		switch {
+		case mineErr != nil && cdb == "YES" && version > 0 && version < 21:
+			add(adapters.LiveCheck{Name: "can run LogMiner",
+				Detail: "Oracle " + strconv.Itoa(version) + " can't run LogMiner inside a pluggable database (per-PDB mining arrived in 21c): mining has to run in CDB$ROOT, through a mining connection as a common user (" + firstLine(mineErr) + ")",
+				Fix:    rootPrivilegesFix("") + " Then set the source's mining connection (mining_dsn) to oracle://C##XFERDB:<password>@<host>:1521/<CDB service>."})
+		case mineErr != nil:
+			add(adapters.LiveCheck{Name: "can run LogMiner", Detail: mineErr.Error(), Fix: privilegesFix(user)})
+		default:
+			detail := "LogMiner runs from this connection"
+			if cdb == "YES" {
+				detail += " (inside the pluggable database)"
+			} else {
+				detail += ", adding the redo logs itself"
+			}
+			add(adapters.LiveCheck{Name: "can run LogMiner", OK: true, Detail: detail})
+		}
 	}
 	if archivedOnly {
 		lag, err := s.parameter(ctx, "archive_lag_target")
@@ -164,8 +186,9 @@ func unstreamableType(dataType string) bool {
 	return strings.EqualFold(strings.TrimSpace(dataType), "JSON")
 }
 
-// tryMining starts and ends a LogMiner session over no redo.
-func (s *Source) tryMining(ctx context.Context) error {
+// tryMining starts and ends a LogMiner session over no redo, adding the
+// log that holds it first when addLogs.
+func (s *Source) tryMining(ctx context.Context, addLogs bool) error {
 	conn, err := s.db.Conn(ctx)
 	if err != nil {
 		return err
@@ -175,11 +198,22 @@ func (s *Source) tryMining(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := conn.ExecContext(ctx, `BEGIN DBMS_LOGMNR.START_LOGMNR(STARTSCN => :1, ENDSCN => :2, OPTIONS => DBMS_LOGMNR.DICT_FROM_ONLINE_CATALOG); END;`, int64(scn), int64(scn)); err != nil {
+	if err := startMining(ctx, conn, addLogs, scn, scn); err != nil {
 		return err
 	}
 	_, err = conn.ExecContext(ctx, `BEGIN DBMS_LOGMNR.END_LOGMNR; END;`)
 	return err
+}
+
+// majorVersion is the database's release (19, 21, 23), 0 if unknown.
+func (s *Source) majorVersion(ctx context.Context) int {
+	var v sql.NullString
+	if err := s.db.QueryRowContext(ctx, `SELECT version FROM product_component_version WHERE product LIKE 'Oracle%' AND ROWNUM = 1`).Scan(&v); err != nil {
+		return 0
+	}
+	major, _, _ := strings.Cut(v.String, ".")
+	n, _ := strconv.Atoi(major)
+	return n
 }
 
 // probe runs a query for whether it can run at all.

@@ -507,7 +507,7 @@ xferdb list
 
 **Step-by-step guide: [docs/LIVE_MIGRATION.md](docs/LIVE_MIGRATION.md)**: requirements and how to set them, the UI, CLI and API for each step, schema changes, cutover, WAL, and troubleshooting.
 
-A live migration copies the tables and then keeps streaming the source's changes to the target, so applications keep writing to the source during the copy. When you are ready to switch, stop the writes and cut over. The source must be **PostgreSQL** with `wal_level = logical`, **YugabyteDB** (source type `yugabyte`), **MongoDB** 4.2+ as a replica set or a sharded cluster (through one `mongos`; documents go through the schema plan as in the copy, and fields it doesn't know land in `_extra`), or **Oracle** 21c/23ai in ARCHIVELOG mode with primary key supplemental logging (read with LogMiner); see the guide for each one's requirements. The target can be PostgreSQL, YugabyteDB, MySQL or SQLite. Every migrated table needs a primary key.
+A live migration copies the tables and then keeps streaming the source's changes to the target, so applications keep writing to the source during the copy. When you are ready to switch, stop the writes and cut over. The source must be **PostgreSQL** with `wal_level = logical`, **YugabyteDB** (source type `yugabyte`), **MongoDB** 4.2+ as a replica set or a sharded cluster (through one `mongos`; documents go through the schema plan as in the copy, and fields it doesn't know land in `_extra`), or **Oracle** 19c/21c/23ai in ARCHIVELOG mode with primary key supplemental logging (read with LogMiner); see the guide for each one's requirements. The target can be PostgreSQL, YugabyteDB, MySQL or SQLite. Every migrated table needs a primary key.
 
 1. **Readiness.** *Settings → Check live migration readiness*, `xferdb migrate --preflight --live`, or `POST /projects/:id/preflight` with `{"mode":"live"}`; checks `wal_level`, the replication privilege, free slots and WAL senders, primary keys, and permission to create the publication (MongoDB: a replica set or sharded cluster, 4.2+, that the login can open a change stream, and the oplog window; Oracle: ARCHIVELOG mode, supplemental logging, the LogMiner and flashback privileges, key types, and on 21c `archive_lag_target`).
 2. **Start.** Tick *Live migration* on the migration form, or run `xferdb migrate --live`. XferDB creates a replication slot and publication (nothing on MongoDB, whose change stream reads the oplog), copies the tables, catches up on what was written meanwhile, then streams. The capture and apply workers run as their own processes and survive a server restart.
@@ -604,8 +604,10 @@ driver, so no Oracle client software is needed next to it.
   materialized views' tables and logs.
 - **Live migration** (beta) from Oracle 21c and 23ai reads changes with LogMiner, which every
   edition has; nothing is created on the source. It needs ARCHIVELOG mode, primary key
-  supplemental logging and the LogMiner privileges the readiness check lists. See
-  [docs/LIVE_MIGRATION.md](docs/LIVE_MIGRATION.md).
+  supplemental logging and the LogMiner privileges the readiness check lists. On 19c, where a
+  pluggable database can't run LogMiner, add a **mining connection**: a common user in the root
+  container (`--source-mining 'oracle://C%23%23XFERDB:pw@/ORCLCDB'`, `mining_dsn`, or the
+  settings page). See [docs/LIVE_MIGRATION.md](docs/LIVE_MIGRATION.md).
 
 ---
 
@@ -900,7 +902,7 @@ go build -o xferdb ./cmd/xferdb
 - [x] All PostgreSQL schemas by default
 - [x] Oracle source adapter (21c, 23ai)
 - [x] Live migration from Oracle (LogMiner; 21c, 23ai)
-- [ ] Live migration from Oracle 19c (mining from the root container, #196)
+- [x] Live migration from Oracle 19c (mining from the root container, #196; tested on 23ai's root, no 19c image yet)
 - [ ] MongoDB target adapter
 - [x] Web UI (projects, live table browser, migration status/controls, schema editor for every adapter pairing)
 - [ ] WebSocket live progress
