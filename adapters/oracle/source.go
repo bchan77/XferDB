@@ -24,6 +24,21 @@ type Source struct {
 	tables  map[string]string   // reported table name -> Oracle name
 	cols    map[string][]column // reported table name -> its columns
 	fkTypes *fkTypes            // NUMBER foreign key links (fktypes.go), with cols
+
+	filters adapters.RowFilters // #106; set before any read
+}
+
+// SetRowFilters implements adapters.RowFilterSource: rows are read from a
+// filtered table through rel.
+func (s *Source) SetRowFilters(f adapters.RowFilters) { s.filters = f }
+
+// rel is what a query reads an Oracle table's rows from: the table (from),
+// or the rows its row filter matches.
+func (s *Source) rel(otable string) string {
+	if len(s.filters) == 0 {
+		return s.from(otable)
+	}
+	return s.filters.From(s.reportedTable(otable), s.from(otable))
 }
 
 func NewSource() adapters.SourceAdapter {
@@ -491,7 +506,7 @@ func (s *Source) GetRowCount(ctx context.Context, table string) (int64, error) {
 		return 0, err
 	}
 	var n int64
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+s.from(otable)).Scan(&n); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+s.rel(otable)).Scan(&n); err != nil {
 		return 0, fmt.Errorf("count(%s): %w", table, err)
 	}
 	return n, nil
@@ -507,7 +522,7 @@ func (s *Source) GetPKRange(ctx context.Context, table, pkColumn string) (int64,
 		return 0, 0, fmt.Errorf("pk range(%s): %w", table, err)
 	}
 	var lo, hi sql.NullString
-	q := fmt.Sprintf(`SELECT TO_CHAR(MIN(%s)), TO_CHAR(MAX(%s)) FROM %s`, quote(pk), quote(pk), s.from(otable))
+	q := fmt.Sprintf(`SELECT TO_CHAR(MIN(%s)), TO_CHAR(MAX(%s)) FROM %s`, quote(pk), quote(pk), s.rel(otable))
 	if err := s.db.QueryRowContext(ctx, q).Scan(&lo, &hi); err != nil {
 		return 0, 0, fmt.Errorf("pk range(%s.%s): %w", table, pkColumn, err)
 	}
@@ -585,7 +600,7 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 			op = "<="
 		}
 		query = fmt.Sprintf(`SELECT %s FROM %s WHERE %s >= :1 AND %s %s :2 ORDER BY %s FETCH FIRST %d ROWS ONLY`,
-			selectList(cols), s.from(otable), quote(pk), quote(pk), op, quote(pk), opts.Limit)
+			selectList(cols), s.rel(otable), quote(pk), quote(pk), op, quote(pk), opts.Limit)
 		args = []interface{}{opts.PKMin, opts.PKMax}
 	} else {
 		// OFFSET paging needs a stable order: the primary key, else ROWID.
@@ -594,7 +609,7 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 			return nil, err
 		}
 		query = fmt.Sprintf(`SELECT %s FROM %s ORDER BY %s OFFSET %d ROWS FETCH NEXT %d ROWS ONLY`,
-			selectList(cols), s.from(otable), order, opts.Offset, opts.Limit)
+			selectList(cols), s.rel(otable), order, opts.Offset, opts.Limit)
 	}
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -711,7 +726,7 @@ func (s *Source) StreamTable(ctx context.Context, table string, fn func(map[stri
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s`, selectList(cols), s.from(otable)))
+	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT %s FROM %s`, selectList(cols), s.rel(otable)))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", table, err)
 	}
@@ -730,7 +745,7 @@ func (s *Source) CheckPermissions(ctx context.Context) (*adapters.PermissionChec
 	if len(names) > 0 {
 		otable, _ := s.oracleTable(ctx, names[0])
 		var one int
-		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+s.from(otable)+` WHERE ROWNUM = 1`).Scan(&one)
+		err := s.db.QueryRowContext(ctx, `SELECT 1 FROM `+s.rel(otable)+` WHERE ROWNUM = 1`).Scan(&one)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			check.CanRead = false
 			check.Errors = append(check.Errors, fmt.Sprintf("cannot read %s.%s: %v", s.owner, otable, err))

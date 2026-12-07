@@ -202,7 +202,7 @@ func (s *Source) MaxKey(ctx context.Context, table string) ([]string, error) {
 		ptrs[i] = &out[i]
 	}
 	err = conn.QueryRowContext(ctx, fmt.Sprintf(`SELECT %s FROM %s ORDER BY %s FETCH FIRST 1 ROWS ONLY`,
-		strings.Join(texts, ", "), s.from(otable), strings.Join(desc, ", "))).Scan(ptrs...)
+		strings.Join(texts, ", "), s.rel(otable), strings.Join(desc, ", "))).Scan(ptrs...)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
@@ -265,7 +265,7 @@ func (s *Source) readKeyset(ctx context.Context, table string, opts adapters.Bat
 		order[i] = quote(c.oracleName)
 	}
 	query := fmt.Sprintf(`SELECT %s, %s FROM %s WHERE %s ORDER BY %s FETCH FIRST %d ROWS ONLY`,
-		selectList(cols), strings.Join(texts, ", "), s.from(otable), strings.Join(conds, " AND "),
+		selectList(cols), strings.Join(texts, ", "), s.rel(otable), strings.Join(conds, " AND "),
 		strings.Join(order, ", "), opts.Limit)
 	conn, err := s.session(ctx)
 	if err != nil {

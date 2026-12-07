@@ -55,7 +55,7 @@ func (s *Source) ReadHashRange(ctx context.Context, table string, cols []string,
 	}
 	code := "yb_hash_code(" + strings.Join(quoted, ", ") + ")"
 	rows, err := s.db.QueryContext(ctx, fmt.Sprintf(`SELECT * FROM %s WHERE %s >= $1 AND %s < $2`,
-		qualify(table), code, code), lo, hi)
+		s.rel(table), code, code), lo, hi)
 	if err != nil {
 		return nil, fmt.Errorf("read hash range [%d, %d) of %s: %w", lo, hi, table, err)
 	}

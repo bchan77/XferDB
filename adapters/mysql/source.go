@@ -14,7 +14,17 @@ import (
 type Source struct {
 	db     *sql.DB
 	config adapters.ConnectionConfig
+
+	filters adapters.RowFilters // #106; set before any read
 }
+
+// SetRowFilters implements adapters.RowFilterSource: rows are read from a
+// filtered table through rel.
+func (s *Source) SetRowFilters(f adapters.RowFilters) { s.filters = f }
+
+// rel is what a query reads table's rows from: the table, or the rows its
+// row filter matches.
+func (s *Source) rel(table string) string { return s.filters.From(table, quote(table)) }
 
 func NewSource() adapters.SourceAdapter {
 	return &Source{}
@@ -65,7 +75,7 @@ func (s *Source) GetSchema(ctx context.Context, table string) (*adapters.TableSc
 func (s *Source) GetRowCount(ctx context.Context, table string) (int64, error) {
 	var count int64
 	err := s.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT COUNT(*) FROM %s`, quote(table))).Scan(&count)
+		fmt.Sprintf(`SELECT COUNT(*) FROM %s`, s.rel(table))).Scan(&count)
 	if err != nil {
 		return 0, fmt.Errorf("count(%s): %w", table, err)
 	}
@@ -73,7 +83,7 @@ func (s *Source) GetRowCount(ctx context.Context, table string) (int64, error) {
 }
 
 func (s *Source) GetPKRange(ctx context.Context, table, pkColumn string) (int64, int64, error) {
-	q := fmt.Sprintf("SELECT MIN(%s), MAX(%s) FROM %s", quote(pkColumn), quote(pkColumn), quote(table))
+	q := fmt.Sprintf("SELECT MIN(%s), MAX(%s) FROM %s", quote(pkColumn), quote(pkColumn), s.rel(table))
 	var minVal, maxVal sql.NullInt64
 	if err := s.db.QueryRowContext(ctx, q).Scan(&minVal, &maxVal); err != nil {
 		return 0, 0, fmt.Errorf("pk range(%s.%s): %w", table, pkColumn, err)
@@ -93,13 +103,13 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 		}
 		query = fmt.Sprintf(
 			"SELECT * FROM %s WHERE %s >= %d AND %s %s %d ORDER BY %s LIMIT %d",
-			quote(table),
+			s.rel(table),
 			quote(opts.PKCol), opts.PKMin,
 			quote(opts.PKCol), op, opts.PKMax,
 			quote(opts.PKCol), opts.Limit,
 		)
 	} else {
-		query = fmt.Sprintf("SELECT * FROM %s LIMIT %d OFFSET %d", quote(table), opts.Limit, opts.Offset)
+		query = fmt.Sprintf("SELECT * FROM %s LIMIT %d OFFSET %d", s.rel(table), opts.Limit, opts.Offset)
 	}
 
 	rows, err := s.db.QueryContext(ctx, query)
@@ -253,6 +263,7 @@ func (s *Source) LookupRows(ctx context.Context, table string, keyCols []string,
 		return nil, nil
 	}
 	query, args := adapters.LookupQuery(quote, func(int) string { return "?" }, table, keyCols, keys)
+	query = strings.Replace(query, "FROM "+quote(table), "FROM "+s.rel(table), 1)
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("look up rows in %s: %w", table, err)
@@ -289,7 +300,7 @@ func (s *Source) ListDatabases(ctx context.Context) ([]string, error) {
 
 // StreamTable implements adapters.TableStreamer.
 func (s *Source) StreamTable(ctx context.Context, table string, fn func(map[string]interface{}) error) error {
-	rows, err := s.db.QueryContext(ctx, "SELECT * FROM "+quote(table))
+	rows, err := s.db.QueryContext(ctx, "SELECT * FROM "+s.rel(table))
 	if err != nil {
 		return fmt.Errorf("read %s: %w", table, err)
 	}
@@ -299,13 +310,13 @@ func (s *Source) StreamTable(ctx context.Context, table string, fn func(map[stri
 
 // IntKeyBounds implements adapters.KeyRangeReader.
 func (s *Source) IntKeyBounds(ctx context.Context, table, col string) (int64, int64, bool, error) {
-	return adapters.QueryIntBounds(ctx, s.db, fmt.Sprintf("SELECT MIN(%s), MAX(%s) FROM %s", quote(col), quote(col), quote(table)))
+	return adapters.QueryIntBounds(ctx, s.db, fmt.Sprintf("SELECT MIN(%s), MAX(%s) FROM %s", quote(col), quote(col), s.rel(table)))
 }
 
 // StreamKeyRange implements adapters.KeyRangeReader.
 func (s *Source) StreamKeyRange(ctx context.Context, table, col string, lo, hi *int64, fn func(map[string]interface{}) error) error {
 	where, args := adapters.KeyRangeWhere(quote(col), lo, hi, func(int) string { return "?" })
-	rows, err := s.db.QueryContext(ctx, "SELECT * FROM "+quote(table)+where, args...)
+	rows, err := s.db.QueryContext(ctx, "SELECT * FROM "+s.rel(table)+where, args...)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", table, err)
 	}

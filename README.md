@@ -425,6 +425,10 @@ xferdb migrate --tables public.orders,public.customers
 # Leave columns out (table.column, comma-separated); the target table is made without them
 xferdb migrate --recreate-schema --exclude-columns users.password_hash,users.ssn
 
+# Copy only matching rows (a condition in the source's SQL; repeat --where per table)
+xferdb migrate --recreate-schema --where "orders: created_at >= '2024-01-01'" --where "users: status = 'active'"
+xferdb migrate --tables orders --where "id % 10 = 0"     # one --tables table: the table can be left out
+
 # Validation (default: after the migration, at L2)
 xferdb migrate --validation per_table        # validate each table as soon as it is copied
 xferdb migrate --validation-level L3 --validation-sample 10
@@ -497,6 +501,7 @@ xferdb list
 | Bulk copy | `xferdb migrate --bulk-copy` | Uses each target's fast bulk-load path (postgres: `COPY`, mysql: `LOAD DATA LOCAL INFILE`, sqlite: batched inserts) for maximum write throughput. Combine with `--truncate` or `--recreate-schema`. |
 | Selective tables | `xferdb migrate --tables t1,t2` | Only migrate the named tables; all others are skipped. Supports `schema.table` notation. |
 | Exclude columns | `xferdb migrate --exclude-columns users.ssn,users.password_hash` | Leaves the named columns out: the target table is created without them, their values are never written, and validation doesn't compare them. Indexes, foreign keys and CHECK constraints that use one are left out too (the summary lists them as missing). A primary key column can't be excluded, and a name that matches no table or column fails the run before it copies. Saved per project as `transfer_config.exclude_columns` (`{"users": ["ssn"]}`); the flag replaces it for one run. Not with `--live`. The target table is only made without the columns when XferDB creates it: run with `--recreate-schema` whenever the list changes. An excluded column an existing target table still has keeps its old values (new rows get NULL), and validation fails the table with "columns only in target". |
+| Row filters | `xferdb migrate --where "orders: created_at >= '2024-01-01'"` | Copies only the rows a condition matches. The condition is SQL in the source's own dialect, one per table (`table: condition`; just the condition when `--tables` names one table), and is applied everywhere XferDB reads that table — counts, batches, PK segments, validation — by reading from `(SELECT * FROM table WHERE condition)`. A semicolon, comment, or unbalanced quote or parenthesis is refused, and each condition is tried with a `COUNT(*)` before anything is copied. Saved per project as `transfer_config.row_filters` (`{"orders": "status = 'active'"}`); the flag replaces it for one run. PostgreSQL, YugabyteDB, MySQL/MariaDB, Oracle and SQLite sources; not MongoDB, not `--live`. Rows already in the target that the condition doesn't match stay there and make validation fail, so use `--recreate-schema` or `--truncate`. |
 | Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. |
 | Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. A MongoDB collection is split into `_id` ranges from a sample of its `_id`s, each range checkpointed. |
 | Async pipeline | `xferdb migrate --async-pipeline` | Decouples reading and writing with buffered channels. Readers fetch the next batch while writers flush the previous one. Combine with `--bulk-copy` for best throughput. |
@@ -928,6 +933,7 @@ go build -o xferdb ./cmd/xferdb
 - [x] Live resource monitoring (goroutines, heap, CPU%)
 - [x] Selective table migration (`--tables`)
 - [x] Column exclusion (`--exclude-columns`, #106)
+- [x] Row filters (`--where`, #106)
 - [x] Structured server logging (`--log-file`, `--log-level`)
 - [x] MongoDB source adapter with schema inference
 - [x] Async pipeline mode (`--async-pipeline`)

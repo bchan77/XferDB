@@ -5,6 +5,14 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Copy only some rows** (#106). `xferdb migrate --where "orders: created_at >= '2024-01-01'"` (repeat per
+  table; with a single `--tables` table the `table:` part can be left out), or `row_filters`
+  (`{"orders": "status = 'active'"}`) in a project's transfer settings or a run's request body, copies only
+  the rows a SQL condition matches. The condition is in the source's own SQL and is applied wherever the
+  table is read, so counts, the ETA, PK-range segments and validation all see the same rows. A
+  semicolon, a comment or an unbalanced quote or parenthesis is refused, and each condition is checked
+  with a `COUNT(*)` before the copy. PostgreSQL, YugabyteDB, MySQL/MariaDB, Oracle and SQLite sources;
+  not MongoDB or live migrations yet.
 - **Leave columns out of a migration** (#106). `xferdb migrate --exclude-columns users.ssn,users.password_hash`,
   or `exclude_columns` (`{"users": ["ssn"]}`) in a project's transfer settings or a run's request body,
   copies a table without those columns: the target table is created without them, their values are

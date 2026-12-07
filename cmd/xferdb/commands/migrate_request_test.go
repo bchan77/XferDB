@@ -26,6 +26,8 @@ func migrateFlags(t *testing.T, args ...string) *pflag.FlagSet {
 			fs.Bool(f.Name, f.DefValue == "true", f.Usage)
 		case "string":
 			fs.String(f.Name, f.DefValue, f.Usage)
+		case "stringArray":
+			fs.StringArray(f.Name, nil, f.Usage)
 		}
 	})
 	if err := fs.Parse(args); err != nil {
@@ -81,6 +83,10 @@ func TestTransferRequest(t *testing.T) {
 			with(map[string]any{"tables": []string{"orders", "public.customers"}})},
 		{"exclude columns", []string{"--exclude-columns", "users.ssn, users.password_hash,public.orders.note"},
 			with(map[string]any{"exclude_columns": map[string][]string{"users": {"ssn", "password_hash"}, "public.orders": {"note"}}})},
+		{"where with table", []string{"--where", "orders: created_at::date > '2024-01-01'", "--where", "users:status = 'active'"},
+			with(map[string]any{"row_filters": map[string]string{"orders": "created_at::date > '2024-01-01'", "users": "status = 'active'"}})},
+		{"where on the only --tables table", []string{"--tables", "orders", "--where", "id % 10 = 0"},
+			with(map[string]any{"tables": []string{"orders"}, "row_filters": map[string]string{"orders": "id % 10 = 0"}})},
 		{"schema mode and bulk copy", []string{"--truncate", "--bulk-copy"},
 			map[string]any{"recreate_schema": false, "truncate": true, "bulk_copy": true}},
 	}
