@@ -82,7 +82,7 @@ before CLI flags are applied.
 | Field | Type | Env override | Notes |
 | --- | --- | --- | --- |
 | `table_workers` | int | `XFERDB_TABLE_WORKERS` | Tables migrated concurrently. `0`/unset means "don't override". |
-| `segment_workers` | int | `XFERDB_SEGMENT_WORKERS` | Workers per table, splitting by PK range. |
+| `segment_workers` | int | `XFERDB_SEGMENT_WORKERS` | Workers per table, splitting by PK range (MongoDB: by `_id` range). |
 | `batch_size` | int | `XFERDB_BATCH_SIZE` | Rows per batch. `0`/unset defers to the project's own default. |
 | `bulk_copy` | bool | `XFERDB_BULK_COPY` | Use the PostgreSQL `COPY` protocol when supported. |
 | `async_pipeline` | bool | `XFERDB_ASYNC_PIPELINE` | Overlap reads and writes. |
@@ -125,6 +125,8 @@ An older `validate: true|false` key is ignored: nothing ever read it.
 | `type` | `postgres`, `yugabyte`, `mysql`, `mongodb`, `sqlite`, or `oracle` (a source only). Optional if `dsn` already implies it. |
 | `dsn` | Full connection string. Supports `${VAR}` expansion. Overrides the individual fields below if set. |
 | `host`, `port`, `database`, `username`, `password`, `ssl_mode` | Used when `dsn` isn't set. `username`/`password` also support `${VAR}` expansion. |
+| `auth_method` | `password` (the default) or `aws_iam`. `aws_iam` is for PostgreSQL and MySQL on AWS RDS or Aurora: each new connection signs in with a 15-minute token made from the AWS credentials the server runs with (environment, profile, web identity, or instance or task role). Leave `password` out, including out of the `dsn`. The connection uses TLS. |
+| `aws_region` | The region tokens are signed for, with `aws_iam`. The default is the region the RDS endpoint names (`mydb.abc.us-east-1.rds.amazonaws.com`), else `AWS_REGION` or the profile's. |
 
 ## CLI
 

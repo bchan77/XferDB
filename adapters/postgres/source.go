@@ -26,7 +26,7 @@ func NewSource() adapters.SourceAdapter {
 }
 
 func (s *Source) Connect(ctx context.Context, config adapters.ConnectionConfig) error {
-	db, err := sql.Open("postgres", buildDSN(config))
+	db, err := openDB(ctx, config)
 	if err != nil {
 		return fmt.Errorf("postgres open: %w", err)
 	}

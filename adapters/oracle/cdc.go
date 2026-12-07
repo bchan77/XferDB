@@ -51,6 +51,7 @@ import (
 type ChangeSource struct {
 	src    *Source
 	stream string
+	mining miningPlan // where LogMiner runs (#196)
 
 	names   []string             // the migrated tables (SetTables); empty: all
 	tables  map[string]*liveInfo // Oracle table name -> what the stream needs
@@ -79,7 +80,12 @@ func NewChangeSource(ctx context.Context, cfg adapters.ConnectionConfig, stream 
 	if err := src.Connect(ctx, cfg); err != nil {
 		return nil, err
 	}
-	return &ChangeSource{src: src, stream: stream, poll: time.Second, window: 500000}, nil
+	plan, err := planMining(ctx, src)
+	if err != nil {
+		src.Close()
+		return nil, err
+	}
+	return &ChangeSource{src: src, stream: stream, mining: plan, poll: time.Second, window: 500000}, nil
 }
 
 // SetTables tells the stream which tables are migrated; the capture worker
@@ -90,7 +96,10 @@ func (c *ChangeSource) SetTables(names []string) error {
 }
 
 // Close implements cdc.ChangeSource.
-func (c *ChangeSource) Close() error { return c.src.Close() }
+func (c *ChangeSource) Close() error {
+	c.mining.close()
+	return c.src.Close()
+}
 
 // position is where a stream is: mining restarts at Restart, and every
 // transaction committed up to (Commit, XID) has been sent. At is Commit's
@@ -486,8 +495,18 @@ func (c *ChangeSource) Stream(ctx context.Context, from cdc.Position, out chan<-
 		return err
 	}
 	defer conn.Close()
+	// LogMiner runs on conn, or in the root container on a connection of
+	// its own; rows are read back on conn either way.
+	mconn := conn
+	if c.mining.root != nil {
+		if mconn, err = c.mining.session(ctx, c.src); err != nil {
+			return err
+		}
+		defer mconn.Close()
+	}
 
 	open := map[string]*txn{}
+	switched := 0 // windows in a row whose logs changed under them
 	sentUpTo := p // (Commit, XID) of the last transaction already sent
 	mined := p.Restart - 1
 	for {
@@ -509,8 +528,18 @@ func (c *ChangeSource) Stream(ctx context.Context, from cdc.Position, out chan<-
 			end, caughtUp = mined+c.window, false
 			endAt = 0
 		}
-		rows, covered, err := c.mine(ctx, conn, mined+1, end)
-		if isOracleError(err, 1291) && !c.archived() {
+		rows, covered, err := c.mine(ctx, mconn, mined+1, end)
+		if c.mining.addLogs && logSwitched(err) && switched < 3 {
+			// A log was switched or reused while the window was set up:
+			// pick the logs again.
+			switched++
+			if err := sleep(ctx, c.poll); err != nil {
+				return err
+			}
+			continue
+		}
+		switched = 0
+		if isOracleError(err, 1291) && !c.archived() && !c.mining.addLogs {
 			// Per-PDB mining before 23ai sees archived logs only: mine up to
 			// the newest one from now on.
 			c.mu.Lock()
@@ -766,9 +795,8 @@ WHERE owner = :1 AND object_type IN ('TABLE', 'TABLE PARTITION', 'TABLE SUBPARTI
 // only, and then mines what they hold without an error), and what lies
 // beyond must be mined later.
 func (c *ChangeSource) mine(ctx context.Context, conn *sql.Conn, from, to uint64) ([]minedRow, uint64, error) {
-	if _, err := conn.ExecContext(ctx, `BEGIN DBMS_LOGMNR.START_LOGMNR(STARTSCN => :1, ENDSCN => :2, OPTIONS => DBMS_LOGMNR.DICT_FROM_ONLINE_CATALOG); END;`,
-		int64(from), int64(to)); err != nil {
-		return nil, 0, fmt.Errorf("start LogMiner at SCN %d: %w", from, err)
+	if err := startMining(ctx, conn, c.mining.addLogs, from, to); err != nil {
+		return nil, 0, err
 	}
 	defer conn.ExecContext(context.WithoutCancel(ctx), `BEGIN DBMS_LOGMNR.END_LOGMNR; END;`) //nolint:errcheck
 	covered := to
@@ -871,8 +899,15 @@ func (c *ChangeSource) contentsQuery(upTo uint64) (string, int) {
 	// redo written before the table's definition changed, read with the
 	// dictionary as it is now.
 	undecoded := fmt.Sprintf("TABLE_NAME LIKE 'OBJ# %%' AND OPERATION_CODE IN (%d, %d, %d)", opInsert, opDelete, opUpdate)
-	return fmt.Sprintf("SELECT %s FROM V$LOGMNR_CONTENTS WHERE SCN <= %d AND ((%s) OR (%s) OR OPERATION_CODE IN (%d, %d))",
-		strings.Join(cols, ", "), upTo, ours, undecoded, opCommit, opRollback), nkey
+	// Mining in the root container sees every container's redo, COMMITs
+	// and ROLLBACKs included, and transaction ids are only unique within
+	// one: keep the source PDB's.
+	container := ""
+	if c.mining.container != "" {
+		container = "SRC_CON_NAME = " + sqlString(c.mining.container) + " AND "
+	}
+	return fmt.Sprintf("SELECT %s FROM V$LOGMNR_CONTENTS WHERE SCN <= %d AND %s((%s) OR (%s) OR OPERATION_CODE IN (%d, %d))",
+		strings.Join(cols, ", "), upTo, container, ours, undecoded, opCommit, opRollback), nkey
 }
 
 func sqlString(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }

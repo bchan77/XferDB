@@ -48,6 +48,11 @@ type LiveStream struct {
 	// unknown), and SchemaChange whether it is paused at a schema change.
 	RetainedBytes *int64
 	SchemaChange  bool
+	// RetainedSeconds is the history the source's log holds (MongoDB:
+	// the oplog window), and LeftSeconds how long until it drops changes
+	// the stream still needs; nil when the source doesn't measure them.
+	RetainedSeconds *float64
+	LeftSeconds     *float64
 }
 
 // SetLive makes the live migrations' streams, read by streams at scrape
@@ -214,6 +219,10 @@ var (
 		"Size of a live migration's change queue on the server's disk.", []string{"migration"}, nil)
 	descRetained = prometheus.NewDesc("xferdb_cdc_source_retained_bytes",
 		"Log the source keeps for a live migration's stream (PostgreSQL: WAL held by its replication slot).", []string{"migration"}, nil)
+	descRetainedSecs = prometheus.NewDesc("xferdb_cdc_source_retained_seconds",
+		"History the source's log holds (MongoDB: the oplog window, newest entry minus oldest).", []string{"migration"}, nil)
+	descLeftSecs = prometheus.NewDesc("xferdb_cdc_retention_left_seconds",
+		"About how long until the source's log drops changes a live migration still needs (MongoDB: resume point minus the oplog's oldest entry).", []string{"migration"}, nil)
 	descSchemaChange = prometheus.NewDesc("xferdb_cdc_schema_change_paused",
 		"1 while a live migration is paused at a schema change on the source.", []string{"migration"}, nil)
 )
@@ -224,7 +233,7 @@ type gaugeCollector struct{ m *Metrics }
 func (g gaugeCollector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{descActive, descPhase, descProgress, descRowsExpected, descRowsDone, descRate, descETA, descTables,
 		descLivePhase, descLagBytes, descLagChanges, descLagSeconds, descQueued, descApplied, descQueueBytes,
-		descRetained, descSchemaChange} {
+		descRetained, descRetainedSecs, descLeftSecs, descSchemaChange} {
 		ch <- d
 	}
 }
@@ -256,6 +265,12 @@ func (g gaugeCollector) Collect(ch chan<- prometheus.Metric) {
 			gauge(descQueueBytes, prometheus.GaugeValue, float64(st.QueueBytes))
 			if st.RetainedBytes != nil {
 				gauge(descRetained, prometheus.GaugeValue, float64(*st.RetainedBytes))
+			}
+			if st.RetainedSeconds != nil {
+				gauge(descRetainedSecs, prometheus.GaugeValue, *st.RetainedSeconds)
+			}
+			if st.LeftSeconds != nil {
+				gauge(descLeftSecs, prometheus.GaugeValue, *st.LeftSeconds)
 			}
 			paused := 0.0
 			if st.SchemaChange {
