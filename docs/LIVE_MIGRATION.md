@@ -113,8 +113,7 @@ How it differs from PostgreSQL:
   it to another shard) is applied as one change. Chunk migrations between
   shards aren't changes and are never copied.
 
-**Or source: Oracle 21c or 23ai** (12c to 19c need mining from the root
-container, which isn't supported yet: #196), with:
+**Or source: Oracle 19c, 21c or 23ai**, with:
 
 | Requirement | How to set it |
 |---|---|
@@ -124,8 +123,46 @@ container, which isn't supported yet: #196), with:
 | Flashback queries on the migrated tables | Free on the login's own tables; otherwise `GRANT FLASHBACK ON <table> TO xferdb;` (or `FLASHBACK ANY TABLE`). |
 | A primary key on every migrated table, of a type the stream can carry | `NUMBER`, `FLOAT`, `CHAR`, `VARCHAR2`, `DATE`, `TIMESTAMP` (without time zone) or `RAW` key columns. |
 | No columns LogMiner can't decode | LogMiner reports every change to a table with a native `JSON` column as *UNSUPPORTED* (seen on 23ai). Readiness fails such tables; leave them out of the live migration and migrate them offline, or store the documents as `CLOB`/`BLOB` with an `IS JSON` check. If one is streamed anyway, its first committed change fails the migration with the table's name instead of being lost. |
+| On 19c: a mining connection to the root container | A pluggable database can run LogMiner only from 21c on. On 19c, give the source a **mining connection**: a common user in `CDB$ROOT` (see [Mining from the root container](#mining-from-the-root-container)). |
 | On 21c: `archive_lag_target` | 21c mines only archived logs from inside a pluggable database, so changes arrive when the current log is archived. `ALTER SYSTEM SET archive_lag_target = 60;` (in the root container) bounds that to a minute. 23ai reads the online log, so changes arrive within seconds. |
 | Recommended: archived logs kept longer than any outage | XferDB keeps nothing on the source, so it can only resume from redo still there. Don't let RMAN delete archived logs the migration hasn't read: readiness and the migration page show how far back the redo goes. |
+
+### Mining from the root container
+
+On 19c, a pluggable database can't run LogMiner: it runs in the root
+container (`CDB$ROOT`) as a common user. Make one, as SYSDBA in the root:
+
+```sql
+CREATE USER C##XFERDB IDENTIFIED BY <password> CONTAINER=ALL;
+GRANT CREATE SESSION, SET CONTAINER, LOGMINING, SELECT ANY TRANSACTION,
+      SELECT ANY DICTIONARY TO C##XFERDB CONTAINER=ALL;
+GRANT EXECUTE ON DBMS_LOGMNR TO C##XFERDB CONTAINER=ALL;
+```
+
+Then set it as the source's **mining connection**, an `oracle://` DSN to the
+CDB's own service (`ORCLCDB`, `FREE`, ...); the `#` of a common user's name
+is written `%23`. Host and port default to the source's:
+
+- Web UI: *Mining connection* in the Oracle source's settings. The stored
+  value isn't shown back: leave the box blank to keep it, or tick *Remove*.
+- CLI: `xferdb project create ... --source-mining 'oracle://C%23%23XFERDB:<password>@/ORCLCDB'`.
+- API and config files: `mining_dsn` in `source_config`. A `PUT
+  /projects/:id` that leaves `mining_dsn` out keeps the stored one; `""`
+  removes it.
+
+The source connection stays on the pluggable database: the copy, the row
+read-backs and the redo retention checks go through it as before. The mining
+connection adds the online and archived redo logs that hold each window
+itself and keeps only the changes of the source's pluggable database, so
+changes arrive within seconds, as on 23ai. Readiness tries it and says what
+is wrong: not the root container, another database, a privilege missing.
+On 19c without one, readiness explains that it is needed.
+
+A non-CDB database (19c and earlier can still be one) needs no mining
+connection: the source connection adds the logs itself.
+
+Tested on 23ai Free (whose root container mines the same way); we have no
+19c image to test with yet.
 
 How it differs from PostgreSQL:
 
@@ -238,6 +275,9 @@ While it streams, the page shows:
 - **Changes to apply** and **Apply lag**: how far the target is behind.
 - **Behind source**: how far capture is behind the source's WAL.
 - **WAL held on source**: the WAL the source keeps for this migration.
+  From a MongoDB replica set, **Oplog window** instead: the history the oplog
+  holds now, and how long is *left* before it drops changes this migration
+  still needs, at the current write rate.
 - **Queue on disk**: changes captured but not yet applied, on the XferDB server.
 - **Applied**: changes the stream has written to the target, with the rate over
   the last minute, and the table it last wrote to and when.
@@ -385,6 +425,8 @@ are applied.
 Prometheus metrics (`GET /metrics`): `xferdb_cdc_phase`,
 `xferdb_cdc_lag_bytes`, `xferdb_cdc_lag_changes`, `xferdb_cdc_lag_seconds`,
 `xferdb_cdc_queue_bytes`, `xferdb_cdc_source_retained_bytes`,
+`xferdb_cdc_source_retained_seconds` and `xferdb_cdc_retention_left_seconds`
+(MongoDB replica set: the oplog window and the time left),
 `xferdb_cdc_schema_change_paused`.
 
 ### The oplog (MongoDB)
@@ -397,18 +439,29 @@ reach the source). If capture is stopped for longer than the oplog's window,
 the changes it would resume from are gone, and XferDB **fails the migration**
 with the reason; start it again.
 
+Before that happens, the migration page (and `xferdb migrate`) **warns** once
+the oplog would drop changes the migration still needs within an hour, or
+within a quarter of the oplog's window: *the source's oplog will drop changes
+this migration still needs in about N*. Get capture running again (or let it
+catch up), or raise the oplog size. A replica set's oplog window and the time
+left are shown on the page while it streams. Through `mongos` the shards'
+oplogs can't be read, so there is no such warning on a sharded cluster yet.
+
 The readiness check shows a replica set's window (`rs.printReplicationInfo()`
 shows it too) and warns under 24 hours; raise it with `replSetResizeOplog`, or
 set a minimum retention with `oplogMinRetentionHours` (4.4+). Through `mongos`
-the shards' oplogs can't be read, so readiness only reminds you to check each
-shard. On a quiet migration (the migrated collections rarely written while
-the rest of the database is busy) XferDB still moves its resume point forward
+the shards' oplogs can't be read, so readiness opens change streams 72, 24, 6
+and 1 hours back instead: *every shard's oplog still has the last 72h of
+changes*, or a warning under 24 hours with the longest that every shard still
+has. Run `rs.printReplicationInfo()` on each shard for the exact windows. On
+a quiet migration (the migrated collections rarely written while the rest of
+the database is busy) XferDB still moves its resume point forward
 with the oplog, so it doesn't fall out of the window just by waiting.
 
 ## Limitations
 
 - The source must be PostgreSQL, YugabyteDB, MongoDB (replica set or sharded
-  cluster) or Oracle 21c/23ai (not RAC, and not 19c yet: #196). MySQL sources
+  cluster) or Oracle 19c/21c/23ai (not RAC; 19c through a mining connection, untested on a real 19c). MySQL sources
   are planned.
 - Every migrated table needs a primary key (a MongoDB collection always has
   one, `_id`).
@@ -432,7 +485,7 @@ with the oplog, so it doesn't fall out of the window just by waiting.
 | *Capture worker: ... Failed to get the beforeimage for tablet_id ... (SQLSTATE XX000)* (YugabyteDB) | A transaction changed the same row more than once, and the source can't send its old values. Set the tserver gflag `cdc_enable_intra_transactional_before_image=true` on every tserver (2025.2.4+) and restart them. Set it before starting: a transaction the stream has already reached may still fail, in which case cancel and start a new live migration. |
 | Readiness: *the source is a standalone server* (MongoDB) | Run it as a replica set: restart `mongod` with `--replSet rs0` and run `rs.initiate()`. Even one member is enough. |
 | Readiness: *can open a change stream* fails (MongoDB) | Grant the login the `read` role (or the `changeStream` and `find` actions) on the migrated database. |
-| Migration failed: *the source's oplog no longer has the changes this stream needs* (MongoDB) | Capture was stopped for longer than the oplog's window (see [The oplog](#the-oplog-mongodb)). Raise the window and start a new live migration. |
+| Migration failed: *the source's change log no longer reaches back to where capture resumes this live migration (oplog from …)* (MongoDB; *redo from …* on Oracle) | Capture was stopped for longer than the oplog's window (see [The oplog](#the-oplog-mongodb)). Raise the window and start a new live migration. |
 | *Capture worker: ... dropped / renamed on the source* (MongoDB) | A migrated collection (or the database) was dropped or renamed while streaming. The migration can't go on: start a new one. |
 | *Apply worker: ... (restarting)* | A change couldn't be applied to the target, often a schema difference. The error names the table. |
 | *writes are still happening on the source* at cutover | Something still writes to a migrated table. Stop it and cut over again. |

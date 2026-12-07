@@ -19,6 +19,7 @@ import (
 	"github.com/lib/pq"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/adapters/iam"
 	"gitea.homelab.local/nextdevops/XferDB/cdc"
 )
 
@@ -88,7 +89,7 @@ func (s *ChangeSource) SlotName() string { return s.slot }
 
 // NewChangeSource connects to the source for the live migration stream.
 func NewChangeSource(ctx context.Context, cfg adapters.ConnectionConfig, stream string) (*ChangeSource, error) {
-	db, err := sql.Open("postgres", buildDSN(cfg))
+	db, err := openDB(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("postgres open: %w", err)
 	}
@@ -112,9 +113,14 @@ func (s *ChangeSource) Close() error { return s.db.Close() }
 // them: ISO dates, hex bytea, round-trippable floats, and timestamptz in UTC
 // (lib/pq keeps the instant either way).
 func (s *ChangeSource) replConn(ctx context.Context) (*pgconn.PgConn, error) {
-	pc, err := pgconn.ParseConfig(buildDSN(s.cfg))
+	pc, err := pgconn.ParseConfig(buildDSN(iamConfig(s.cfg)))
 	if err != nil {
 		return nil, fmt.Errorf("postgres replication config: %w", err)
+	}
+	if tok, err := replPassword(ctx, s.cfg, pc.Host, int(pc.Port), pc.User); err != nil {
+		return nil, err
+	} else if tok != "" {
+		pc.Password = tok
 	}
 	for k, v := range map[string]string{
 		"replication":        "database",
@@ -128,6 +134,9 @@ func (s *ChangeSource) replConn(ctx context.Context) (*pgconn.PgConn, error) {
 		pc.RuntimeParams[k] = v
 	}
 	conn, err := pgconn.ConnectConfig(ctx, pc)
+	if err != nil && iam.Enabled(s.cfg) && isAuthFailure(err) {
+		err = iam.Refused(err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("postgres replication connect: %w", err)
 	}
