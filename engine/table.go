@@ -129,7 +129,7 @@ func (e *Engine) transferTableSequential(ctx context.Context, sourceSchema adapt
 		}
 
 		t1 := time.Now()
-		if err := e.target.WriteBatch(ctx, table, batch); err != nil {
+		if err := e.writeBatch(ctx, table, batch); err != nil {
 			return fmt.Errorf("write batch %s: %w", table, err)
 		}
 		writeDur := time.Since(t1)
@@ -352,7 +352,7 @@ func (e *Engine) transferTablePipelined(ctx context.Context, sourceSchema adapte
 		}
 
 		t1 := time.Now()
-		if err := e.target.WriteBatch(ctx, table, pb.batch); err != nil {
+		if err := e.writeBatch(ctx, table, pb.batch); err != nil {
 			writeErr = fmt.Errorf("write batch %s: %w", table, err)
 			break
 		}
@@ -636,7 +636,7 @@ func (e *Engine) transferSegmentPK(ctx context.Context, table, pkCol string, pkF
 		}
 
 		t1 := time.Now()
-		if err := e.target.WriteBatch(ctx, table, batch); err != nil {
+		if err := e.writeBatch(ctx, table, batch); err != nil {
 			return fmt.Errorf("write pk-segment %s [%d, %d]: %w", table, current, pkTo, err)
 		}
 		writeDur := time.Since(t1)
@@ -692,7 +692,7 @@ func (e *Engine) transferSegmentOffset(ctx context.Context, table string, startO
 		}
 
 		t1 := time.Now()
-		if err := e.target.WriteBatch(ctx, table, batch); err != nil {
+		if err := e.writeBatch(ctx, table, batch); err != nil {
 			return fmt.Errorf("write offset-segment %s offset %d: %w", table, offset, err)
 		}
 		writeDur := time.Since(t1)

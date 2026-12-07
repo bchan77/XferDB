@@ -45,6 +45,46 @@ type Engine struct {
 	// resume makes this run continue a failed or cancelled migration
 	// (SetResume).
 	resume bool
+
+	// excluded maps a table to the columns its writes leave out
+	// (TransferConfig.ExcludeColumns, #106). Set before any table is copied
+	// and only read after.
+	excluded map[string]map[string]bool
+}
+
+// writeBatch writes a batch to the target, without the table's excluded
+// columns.
+func (e *Engine) writeBatch(ctx context.Context, table string, b *adapters.Batch) error {
+	adapters.DropColumns(b, e.excluded[table])
+	return e.target.WriteBatch(ctx, table, b)
+}
+
+// excludeColumns leaves the columns cfg excludes out of tables' schemas,
+// with the indexes, foreign keys and checks that use them, and records them
+// for writeBatch. A name that matches no selected table or no column is an
+// error, so a typo never copies a column meant to stay behind.
+func (e *Engine) excludeColumns(tables []adapters.TableSchema, exclude map[string][]string) error {
+	if len(exclude) == 0 {
+		return nil
+	}
+	if unknown := adapters.UnknownExcludeTables(exclude, tables); len(unknown) > 0 {
+		return fmt.Errorf("exclude_columns: tables not found in this migration: %s", strings.Join(unknown, ", "))
+	}
+	e.excluded = map[string]map[string]bool{}
+	for i, t := range tables {
+		drop, err := adapters.ExcludedFor(exclude, t)
+		if err != nil {
+			return err
+		}
+		if drop != nil {
+			e.excluded[t.Name] = drop
+			tables[i] = adapters.WithoutColumns(t, drop)
+		}
+	}
+	for i := range tables {
+		tables[i] = adapters.WithoutReferencesTo(tables[i], e.excluded)
+	}
+	return nil
 }
 
 // SetResume makes Run continue a migration that failed or was cancelled,
@@ -166,6 +206,13 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 		tables = filtered
 	}
+	if len(cfg.ExcludeColumns) > 0 {
+		// A copy: allTables' schemas are left whole.
+		tables = append([]adapters.TableSchema(nil), tables...)
+		if err := e.excludeColumns(tables, cfg.ExcludeColumns); err != nil {
+			return e.fail(ctx, err)
+		}
+	}
 
 	// Fetch row counts for all tables upfront so the ETA covers the whole migration.
 	tableNames := make([]string, len(tables))
@@ -226,7 +273,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	if !dataOnly && !cfg.Truncate {
 		e.emit(ProgressEvent{Kind: EventSchemaPhase, Timestamp: time.Now()})
 
-		if !resuming && adapters.PostgresFamily(e.project.SourceConfig.Type) && adapters.PostgresFamily(e.project.TargetConfig.Type) && len(relationalPlan) == 0 {
+		if !resuming && adapters.PostgresFamily(e.project.SourceConfig.Type) && adapters.PostgresFamily(e.project.TargetConfig.Type) && len(relationalPlan) == 0 && len(cfg.ExcludeColumns) == 0 {
 			ok, err := e.pgDumpPreData(ctx, e.project.SourceConfig, e.project.TargetConfig, cfg.RecreateSchema)
 			if err != nil {
 				return e.fail(ctx, fmt.Errorf("pg_dump pre-data: %w", err))
