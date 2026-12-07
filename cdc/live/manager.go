@@ -140,7 +140,7 @@ type run struct {
 	lastApply *cdc.ApplyStatus
 	// cutover is the latest cutover's progress; cutoverCancel stops it.
 	cutover       *CutoverStatus
-	cutoverCancel context.CancelFunc
+	cutoverCancel context.CancelCauseFunc
 	// captureDown is when capture was first seen not running, if it isn't.
 	captureDown time.Time
 	// applied is apply's ChangesApplied over the last rateWindow, for the
@@ -450,7 +450,7 @@ func (m *Manager) Stop(ctx context.Context, id string, project *adapters.Project
 	if r := m.get(id); r != nil {
 		r.mu.Lock()
 		if r.cutoverCancel != nil {
-			r.cutoverCancel()
+			r.cutoverCancel(nil)
 		}
 		r.mu.Unlock()
 		m.forget(r)
@@ -605,13 +605,19 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 		st.StartPos, st.CatchUpPos = stream.StartPos, stream.CatchupPos
 	}
 
-	capSt, capErr := m.ensure(ctx, r, worker.RoleCapture, true, log)
+	capSt, capErr, capPerm := m.ensure(ctx, r, worker.RoleCapture, true, log)
+	if capPerm {
+		return m.failPermanent(ctx, r, worker.RoleCapture, capErr, log)
+	}
 	if capSt != nil {
 		st.Capture = capSt.Capture
 	} else if capErr != "" {
 		st.CaptureError = capErr
 	}
-	appSt, appErr := m.ensure(ctx, r, worker.RoleApply, applying && !paused, log)
+	appSt, appErr, appPerm := m.ensure(ctx, r, worker.RoleApply, applying && !paused, log)
+	if appPerm {
+		return m.failPermanent(ctx, r, worker.RoleApply, appErr, log)
+	}
 	if appSt != nil {
 		st.Apply = appSt.Apply
 	} else if appErr != "" {
@@ -658,13 +664,14 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 	}
 
 	if src != nil {
-		ret, err := m.retention(ctx, src, &st, stream)
+		ret, err := m.retention(ctx, r, src, &st, stream)
 		if err != nil {
 			log.Warn("live.retention", "error", err)
 		} else if ret.Lost {
-			return m.failLost(ctx, r, ret, stream, log)
-		} else if !cdc.PositionsAreTimes(src) {
-			// A source with time positions keeps no log to measure.
+			return m.failLost(ctx, r, src, ret, stream, log)
+		} else if !cdc.PositionsAreTimes(src) || ret.WindowSeconds != nil {
+			// A source with time positions keeps no log for the stream to
+			// measure, but may report its log's window (MongoDB, #186).
 			st.Retention = &ret
 		}
 	}
@@ -709,6 +716,21 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 	return nil
 }
 
+// OplogLeftWarning: a migration from MongoDB warns once the oplog would
+// drop changes it still needs within this long (or within a quarter of the
+// oplog's window).
+const OplogLeftWarning = time.Hour
+
+// fmtSeconds is a duration of s seconds, to the second (to the minute past
+// an hour).
+func fmtSeconds(s float64) string {
+	d := time.Duration(s * float64(time.Second))
+	if d >= time.Hour {
+		return d.Round(time.Minute).String()
+	}
+	return d.Round(time.Second).String()
+}
+
 // warnings says what needs attention before it ends the migration: capture
 // stopped for a while (the source keeps its log meanwhile) and the source
 // running out of room for the log the stream needs.
@@ -720,7 +742,7 @@ func (r *run) warnings(st Status) []string {
 			r.captureDown = time.Now()
 		} else if down := time.Since(r.captureDown); down >= CaptureDownWarning {
 			w := fmt.Sprintf("Capture has been stopped for %s: the source keeps every change for this migration until it runs again", down.Round(time.Second))
-			if ret != nil {
+			if ret != nil && ret.WindowSeconds == nil {
 				w += fmt.Sprintf(" (%s of WAL so far)", fmtBytes(ret.RetainedBytes))
 			}
 			if r.project != nil && r.project.SourceConfig.Type == adapters.TypeYugabyte {
@@ -740,6 +762,15 @@ func (r *run) warnings(st Status) []string {
 		return out
 	}
 	switch {
+	case ret.WindowSeconds != nil && ret.LeftSeconds != nil:
+		// The oplog: nothing is held for the stream, so warn while the
+		// resume point is near its oldest entry (#186).
+		window, left := *ret.WindowSeconds, *ret.LeftSeconds
+		switch {
+		case left < window/4 || left < OplogLeftWarning.Seconds():
+			out = append(out, fmt.Sprintf("The source's oplog will drop changes this migration still needs in about %s at the current write rate (it holds %s of history): make sure capture runs and keeps up, or raise the oplog size (replSetResizeOplog).",
+				fmtSeconds(left), fmtSeconds(window)))
+		}
 	case ret.State == "unreserved":
 		out = append(out, fmt.Sprintf("The source keeps more WAL for this migration (%s) than max_slot_wal_keep_size allows: PostgreSQL may remove WAL it still needs at its next checkpoint, which ends the migration.", fmtBytes(ret.RetainedBytes)))
 	case ret.SafeBytes != nil && *ret.SafeBytes < (ret.RetainedBytes+*ret.SafeBytes)/4:
@@ -752,52 +783,111 @@ func (r *run) warnings(st Status) []string {
 // keeps none (cdc.PositionRetention) is asked about the position capture
 // would restart from: what it confirmed or queued last, else where the
 // stream began.
-func (m *Manager) retention(ctx context.Context, src cdc.ChangeSource, st *Status, stream *state.CDCStream) (cdc.Retention, error) {
+func (m *Manager) retention(ctx context.Context, r *run, src cdc.ChangeSource, st *Status, stream *state.CDCStream) (cdc.Retention, error) {
 	pr, ok := src.(cdc.PositionRetention)
 	if !ok {
 		return src.Retention(ctx)
 	}
-	// Capture restarts from the later of its last queued change and what
-	// it has confirmed (Capturer.ConfirmedFile).
-	text := ""
-	if st.Capture != nil {
-		text = st.Capture.ConfirmedPos
-		if text == "" {
-			text = st.Capture.QueuedPos
-		}
-	}
-	if text == "" && stream != nil {
-		text = stream.StartPos
-	}
-	if text == "" {
-		return cdc.Retention{}, nil
-	}
-	resume, err := src.ParsePosition(text)
-	if err != nil {
+	resume, err := m.resumePosition(src, st, stream, r.dir)
+	if err != nil || resume == nil {
 		return cdc.Retention{}, err
 	}
 	return pr.RetentionAt(ctx, resume)
 }
 
+// resumePosition is where capture resumes the stream: the later of its last
+// queued change and what it has confirmed (Capturer.ConfirmedFile), read
+// from its status while it runs and from the queue and the confirmed file
+// while it doesn't (#240), else where the stream began. nil when unknown.
+func (m *Manager) resumePosition(src cdc.ChangeSource, st *Status, stream *state.CDCStream, dir string) (cdc.Position, error) {
+	var resume cdc.Position
+	later := func(text string) error {
+		if text == "" {
+			return nil
+		}
+		p, err := src.ParsePosition(text)
+		if err != nil {
+			return err
+		}
+		if resume == nil || src.Behind(resume, p) > 0 {
+			resume = p
+		}
+		return nil
+	}
+	if st.Capture != nil {
+		text := st.Capture.ConfirmedPos
+		if text == "" {
+			text = st.Capture.QueuedPos
+		}
+		err := later(text)
+		return resume, err
+	}
+	queued, err := cdc.LastQueued(worker.QueueDir(dir))
+	if err != nil {
+		return nil, err
+	}
+	if queued != nil {
+		resume = queued
+	}
+	if b, err := os.ReadFile(worker.ConfirmedFile(dir)); err == nil {
+		if err := later(strings.TrimSpace(string(b))); err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if resume == nil && stream != nil {
+		if err := later(stream.StartPos); err != nil {
+			return nil, err
+		}
+	}
+	return resume, nil
+}
+
 // failLost fails a migration whose source has dropped log the stream still
 // needed: the changes in it are gone, so the stream can't go on and the
 // migration must start over. The stream is torn down as for any failure.
-func (m *Manager) failLost(ctx context.Context, r *run, ret cdc.Retention, stream *state.CDCStream, log *slog.Logger) error {
+func (m *Manager) failLost(ctx context.Context, r *run, src cdc.ChangeSource, ret cdc.Retention, stream *state.CDCStream, log *slog.Logger) error {
 	slot := r.id
 	if stream != nil {
 		slot = stream.SlotName
 	}
 	msg := fmt.Sprintf("the source removed WAL this live migration still needed (replication slot %s: wal_status = lost, past max_slot_wal_keep_size): changes made since are gone. Start the migration again", slot)
-	if ret.State == "missing" {
+	if _, ok := src.(cdc.PositionRetention); ok {
+		// Nothing is held for the stream: the source's log (MongoDB's
+		// oplog, Oracle's redo) moved past where capture resumes.
+		msg = "the source's change log no longer reaches back to where capture resumes this live migration"
+		if ret.State != "" {
+			msg += " (" + ret.State + ")"
+		}
+		msg += ": changes made since are gone. Start the migration again"
+	} else if ret.State == "missing" {
 		msg = fmt.Sprintf("the replication slot %s is gone from the source (dropped outside XferDB, or the source failed over to a server without it): changes can't be streamed any more. Start the migration again", slot)
 	}
 	log.Error("live.stream_lost", "state", ret.State)
+	return m.fail(ctx, r, errors.New(msg), log)
+}
+
+// failPermanent fails a migration whose worker of role stopped on an error
+// a restart can't get past (cdc.Permanent), such as a change the source
+// can't decode: restarting it would only retry the same change forever
+// while the migration looked healthy.
+func (m *Manager) failPermanent(ctx context.Context, r *run, role, reason string, log *slog.Logger) error {
+	log.Error("live.worker_failed", "role", role, "reason", reason)
+	reason = strings.TrimPrefix(reason, worker.ErrNotRunning.Error()+": ")
+	return m.fail(ctx, r, fmt.Errorf("%s stopped: %s", role, reason), log)
+}
+
+// fail ends a live migration with err: a running cutover stops with err as
+// its failed step's detail, the migration is failed and its stream torn
+// down as for any failure.
+func (m *Manager) fail(ctx context.Context, r *run, err error, log *slog.Logger) error {
 	r.mu.Lock()
 	if r.cutoverCancel != nil {
-		r.cutoverCancel()
+		r.cutoverCancel(err)
 	}
 	r.mu.Unlock()
-	if err := m.DB.SetMigrationError(ctx, r.id, errors.New(msg)); err != nil {
+	if err := m.DB.SetMigrationError(ctx, r.id, err); err != nil {
 		return err
 	}
 	if err := m.teardown(ctx, r.id, r.project); err != nil {
@@ -868,22 +958,23 @@ func (m *Manager) tables(r *run) ([]string, error) {
 
 // ensure makes the worker of role run when want is set, or stop when not,
 // and returns its status while it runs, or why it stopped. A worker that
-// keeps failing is restarted with a growing delay, up to a minute.
-func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, log *slog.Logger) (*worker.Status, string) {
+// keeps failing is restarted with a growing delay, up to a minute; one that
+// stopped on a permanent error (worker.ErrPermanent) is not restarted, and
+// permanent is set for the caller to fail the migration.
+func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, log *slog.Logger) (st *worker.Status, reason string, permanent bool) {
 	st, err := worker.ReadStatus(ctx, r.dir, role)
 	if err == nil {
 		if !want {
 			if err := m.Launcher.Stop(ctx, r.dir, role); err != nil {
 				log.Warn("live.stop_worker", "role", role, "error", err)
 			}
-			return nil, ""
+			return nil, "", false
 		}
 		if b := r.backoff[role]; b != nil && time.Now().After(b.next.Add(time.Minute)) {
 			delete(r.backoff, role) // up for a while: reset the delay
 		}
-		return st, ""
+		return st, "", false
 	}
-	reason := ""
 	if errors.Is(err, worker.ErrNotRunning) {
 		if msg := err.Error(); msg != worker.ErrNotRunning.Error() {
 			reason = msg
@@ -892,11 +983,14 @@ func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, lo
 		reason = err.Error()
 	}
 	if !want {
-		return nil, ""
+		return nil, "", false
+	}
+	if errors.Is(err, worker.ErrPermanent) {
+		return nil, reason, true
 	}
 	b := r.backoff[role]
 	if b != nil && time.Now().Before(b.next) {
-		return nil, reason // started recently: give it time, or wait out the delay
+		return nil, reason, false // started recently: give it time, or wait out the delay
 	}
 	if b == nil {
 		b = &backoff{delay: 2 * time.Second}
@@ -909,9 +1003,9 @@ func (m *Manager) ensure(ctx context.Context, r *run, role string, want bool, lo
 		log.Warn("live.restart_worker", "role", role, "reason", reason)
 	}
 	if err := m.Launcher.Start(r.dir, role); err != nil {
-		return nil, err.Error()
+		return nil, err.Error(), false
 	}
-	return nil, reason
+	return nil, reason, false
 }
 
 // ProjectFor rebuilds the project a live migration runs with: the stored

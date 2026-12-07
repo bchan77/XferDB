@@ -87,9 +87,9 @@ tables that did complete are still validated.`,
 			extra["validation_sample"] = validationSample
 		}
 
-		var loader *config.Loader
-		if l, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-			loader = l
+		loader, err := loadSettings()
+		if err != nil {
+			return err
 		}
 		req := transferRequest(cmd.Flags(), loader)
 
@@ -384,15 +384,19 @@ func resolveProjectID(name string) (string, error) {
 		}
 	}
 
-	if loader, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-		if proj := loader.FindProject(name); proj != nil {
-			id, err := createProject(proj.Name, proj.Description, proj.Source, proj.Target, proj.Transfer)
-			if err != nil {
-				return "", fmt.Errorf("auto-create project %q from %s: %w", name, loader.Path(), err)
-			}
-			fmt.Printf("Project %q not found on the server; created it from %s.\n", name, loader.Path())
-			return id, nil
+	loader, cfgErr := config.Load(ConfigPath)
+	if cfgErr != nil {
+		// The project may well be defined there: say why it wasn't read
+		// rather than only "not found" (#258).
+		return "", fmt.Errorf("project %q not found on the server, and the config file could not be read: %w", name, cfgErr)
+	}
+	if proj := loader.FindProject(name); proj != nil {
+		id, err := createProject(proj.Name, proj.Description, proj.Source, proj.Target, proj.Transfer)
+		if err != nil {
+			return "", fmt.Errorf("auto-create project %q from %s: %w", name, loader.Path(), err)
 		}
+		fmt.Printf("Project %q not found on the server; created it from %s.\n", name, loader.Path())
+		return id, nil
 	}
 
 	return "", fmt.Errorf("project %q not found", name)
@@ -836,7 +840,9 @@ type liveMigration struct {
 		Cutover      *cutoverView      `json:"cutover"`
 		SchemaChange *schemaChangeView `json:"schema_change"`
 		Retention    *struct {
-			RetainedBytes int64 `json:"retained_bytes"`
+			RetainedBytes int64    `json:"retained_bytes"`
+			WindowSeconds *float64 `json:"window_seconds"`
+			LeftSeconds   *float64 `json:"left_seconds"`
 		} `json:"retention"`
 		Warnings []string `json:"warnings"`
 	} `json:"live"`
@@ -951,8 +957,10 @@ func liveLine(m *liveMigration) string {
 		behind = fmt.Sprintf("%.1fs", *l.BehindSeconds)
 	}
 	line += fmt.Sprintf("  Lag: %s changes, %s, %s behind the source", fmtInt(int64(l.LagChanges)), secs, behind)
-	if l.Retention != nil {
-		line += fmt.Sprintf("  WAL held: %s", fmtBytes(l.Retention.RetainedBytes))
+	if r := l.Retention; r != nil && r.WindowSeconds != nil && r.LeftSeconds != nil {
+		line += fmt.Sprintf("  Oplog: %s, %s left", fmtDuration(*r.WindowSeconds), fmtDuration(*r.LeftSeconds))
+	} else if r != nil {
+		line += fmt.Sprintf("  WAL held: %s", fmtBytes(r.RetainedBytes))
 	}
 	if l.Apply != nil {
 		line += fmt.Sprintf("  Applied: %s", fmtInt(l.Apply.ChangesApplied))

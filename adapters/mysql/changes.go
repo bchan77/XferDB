@@ -3,6 +3,8 @@ package mysql
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
 )
@@ -56,10 +58,63 @@ func (t *Target) BeginChanges(ctx context.Context) (adapters.ChangeTx, error) {
 		QuoteColumn: quote,
 		Placeholder: func(int) string { return "?" },
 		UpsertRows:  t.upsertTx,
+		Bind:        t.bindKey,
 		// TRUNCATE commits the transaction in MySQL.
 		TruncateSQL: "DELETE FROM %s",
 		SetAppliedSQL: `INSERT INTO ` + changeStateTable + ` (stream, table_name, seq) VALUES (?, ?, ?)
 			ON DUPLICATE KEY UPDATE seq = VALUES(seq)`,
 		MaxParams: 30000,
 	}, nil
+}
+
+// bindKey binds an integer compared with a string column (CHAR, VARCHAR, the
+// TEXTs, ENUM, SET) as its text. MySQL compares a string column with a
+// number numerically: it matches '07' for 7 and, in strict mode, fails a
+// DELETE or UPDATE with "Truncated incorrect DOUBLE value" on the first
+// stored value that isn't a number. A MongoDB _id of mixed types is a text
+// column whose numeric values arrive as numbers (#237).
+func (t *Target) bindKey(ctx context.Context, table, col string, v interface{}) (interface{}, error) {
+	var text string
+	switch n := v.(type) {
+	case int64:
+		text = strconv.FormatInt(n, 10)
+	case int32:
+		text = strconv.FormatInt(int64(n), 10)
+	case int:
+		text = strconv.Itoa(n)
+	default:
+		// A float is left as it is: the text MySQL stored for it depends on
+		// how the driver sent it, so a rendering here could silently miss.
+		return v, nil
+	}
+	types, err := t.bindTypes(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+	switch types[strings.ToLower(col)] {
+	case "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set":
+		return text, nil
+	}
+	return v, nil
+}
+
+// bindTypes is columnDataTypes for table, read once per table.
+func (t *Target) bindTypes(ctx context.Context, table string) (map[string]string, error) {
+	t.mu.RLock()
+	types, ok := t.keyTypes[table]
+	t.mu.RUnlock()
+	if ok {
+		return types, nil
+	}
+	types, err := t.columnDataTypes(ctx, table)
+	if err != nil {
+		return nil, err
+	}
+	t.mu.Lock()
+	if t.keyTypes == nil {
+		t.keyTypes = map[string]map[string]string{}
+	}
+	t.keyTypes[table] = types
+	t.mu.Unlock()
+	return types, nil
 }

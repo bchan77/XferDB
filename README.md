@@ -11,12 +11,30 @@
 | PostgreSQL | ✅ | ✅ | 14, 15, 16, 17 |
 | YugabyteDB | ✅ | ✅ | 2025.2, 2026.1 (type `yugabyte`; live migration source too) |
 | MySQL | ✅ | ✅ | 8.0, 8.4, 9.7, 26.7 |
+| MariaDB | ✅ | ✅ | 11.4 (type `mariadb`, `mariadb://`; the MySQL adapter; see [MariaDB](#mariadb)) |
 | SQLite | ✅ | ✅ | 3.x |
 | MongoDB | ✅ | 🔜 | 6.0, 7.0, 8.0, 8.2, 8.3 (live migration source too: replica set or sharded cluster) |
 | Oracle | ✅ | — | 21c, 23ai (type `oracle`; 12c+ expected to work; live migration source too; see [Oracle](#oracle)) |
 | Cassandra | 🔜 | 🔜 | — |
 
 > ✅ = Working &nbsp;|&nbsp; 🔜 = Planned
+
+### MariaDB
+
+MariaDB runs the MySQL adapter: give the type `mariadb` (or a `mariadb://` URL). A `mysql://`
+URL that reaches a MariaDB server works the same, since the adapter asks the server what it is.
+Where MariaDB differs from MySQL:
+
+- **JSON** is `LONGTEXT` with a `json_valid` check in MariaDB; XferDB reads it as JSON (`jsonb` on
+  PostgreSQL, `JSON` on MySQL).
+- **`UUID`, `INET4`, `INET6`** stay native on a MariaDB target. They become `uuid` and `inet` on
+  PostgreSQL, and `char(36)` and `varchar(43)` on MySQL.
+- **Column defaults:** MariaDB reports literals quoted and expressions unquoted. Expressions such
+  as `uuid()` and `curdate()` are translated like MySQL's.
+- **Sequences** (10.3+) are not copied. A column whose default takes a sequence's next value
+  keeps its values but gets no default on the target.
+- **`--bulk-copy`** uses `LOAD DATA LOCAL INFILE` as on MySQL, so the server needs
+  `local_infile=ON`.
 
 ### Tested Migration Paths
 

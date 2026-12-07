@@ -208,10 +208,7 @@ func (s *Source) GetSchema(ctx context.Context, table string) (*adapters.TableSc
 	}
 
 	var cols []adapters.ColumnDef
-	for _, row := range rows {
-		if row.Strategy == "skip" || row.Strategy == "flatten" {
-			continue
-		}
+	for _, row := range columnRows(rows) {
 		cols = append(cols, adapters.ColumnDef{
 			Name:       row.PgColumn,
 			Type:       row.PgType,

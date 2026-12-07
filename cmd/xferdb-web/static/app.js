@@ -23,7 +23,7 @@ const STRATEGIES = ['direct', 'as_jsonb', 'flatten', 'skip'];
 const ACTIVE_STATUSES = ['pending', 'in_progress', 'paused'];
 
 function typesForDialect(type) {
-  if (type === 'mysql') return MYSQL_TYPES;
+  if (isMySQLFamily(type)) return MYSQL_TYPES;
   if (type === 'sqlite') return SQLITE_TYPES;
   return PG_TYPES;
 }
@@ -60,6 +60,11 @@ function isPgFamily(type) {
   return type === 'postgres' || type === 'yugabyte';
 }
 
+// isMySQLFamily: MySQL and MariaDB, which runs the mysql adapter (#100).
+function isMySQLFamily(type) {
+  return type === 'mysql' || type === 'mariadb';
+}
+
 // liveSourceType: the source types a live migration can stream from
 // (registry.SupportsLive on the server; MongoDB since #179, Oracle #195).
 function liveSourceType(type) {
@@ -67,12 +72,12 @@ function liveSourceType(type) {
 }
 
 function defaultPort(type) {
-  return { mysql: '3306', yugabyte: '5433', oracle: '1521', mongodb: '27017' }[type] || '5432';
+  return { mysql: '3306', mariadb: '3306', yugabyte: '5433', oracle: '1521', mongodb: '27017' }[type] || '5432';
 }
 
 function connTypeOptions(isTarget, selected) {
   // Oracle is a source only (#190).
-  const types = isTarget ? ['postgres', 'yugabyte', 'mysql', 'sqlite'] : ['postgres', 'yugabyte', 'mysql', 'sqlite', 'mongodb', 'oracle'];
+  const types = isTarget ? ['postgres', 'yugabyte', 'mysql', 'mariadb', 'sqlite'] : ['postgres', 'yugabyte', 'mysql', 'mariadb', 'sqlite', 'mongodb', 'oracle'];
   return types.map((t) => `<option value="${t}" ${t === selected ? 'selected' : ''}>${t}</option>`).join('');
 }
 
@@ -2386,7 +2391,8 @@ function liveStatusHTML(mig) {
       <div class="stat-box" data-stat="lag-bytes"><div class="label">Behind source</div><div class="value">${esc(l.behind_seconds != null ? (l.behind_seconds < 1 ? '< 1s' : fmtDuration(l.behind_seconds)) : fmtBytes(l.lag_bytes))}</div></div>
       <div class="stat-box" data-stat="applied"><div class="label">Applied</div><div class="value">${applied}</div>${rate}</div>
       <div class="stat-box" data-stat="queue"><div class="label">Queue on disk</div><div class="value">${esc(fmtBytes(l.queue_bytes))}</div>${l.queue_write_rate != null ? `<div class="hint">+${fmtBytes(l.queue_write_rate)}/s</div>` : ''}</div>
-      ${l.retention ? `<div class="stat-box" data-stat="retained" title="WAL the source keeps for this migration's replication slot"><div class="label">WAL held on source</div><div class="value">${esc(fmtBytes(l.retention.retained_bytes))}</div></div>` : ''}
+      ${l.retention && l.retention.window_seconds != null ? `<div class="stat-box" data-stat="oplog" title="History the source's oplog holds now, and about how long until it drops changes this migration still needs at the current write rate"><div class="label">Oplog window</div><div class="value">${esc(fmtDuration(l.retention.window_seconds))}</div>${l.retention.left_seconds != null ? `<div class="hint">${esc(fmtDuration(l.retention.left_seconds))} left</div>` : ''}</div>`
+        : l.retention ? `<div class="stat-box" data-stat="retained" title="WAL the source keeps for this migration's replication slot"><div class="label">WAL held on source</div><div class="value">${esc(fmtBytes(l.retention.retained_bytes))}</div></div>` : ''}
     </div>`;
   if (lastTable) {
     const [name, a] = lastTable;
@@ -2778,7 +2784,7 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
         <details class="advanced" style="margin-top:12px;">
           <summary>Performance options</summary>
           <div class="checkbox-row"><input type="checkbox" id="m-async" ${checked(asyncOn)}><label for="m-async">Async pipeline</label><span class="hint" style="margin-left:8px;">Overlap reading and writing for faster throughput</span></div>
-          <div class="checkbox-row"><input type="checkbox" id="m-bulk"><label for="m-bulk">Bulk copy</label><span class="hint" style="margin-left:8px;">Faster writes (postgres: COPY; mysql: LOAD DATA; sqlite: batched inserts); only available with truncate or drop &amp; recreate above</span></div>
+          <div class="checkbox-row"><input type="checkbox" id="m-bulk"><label for="m-bulk">Bulk copy</label><span class="hint" style="margin-left:8px;">Faster writes (postgres: COPY; mysql/mariadb: LOAD DATA; sqlite: batched inserts); only available with truncate or drop &amp; recreate above</span></div>
           <div class="checkbox-row"><input type="checkbox" id="m-accurate" ${checked(tc.accurate_counts)}><label for="m-accurate">Accurate row counts</label><span class="hint" style="margin-left:8px;">Use exact counts instead of estimates (slower)</span></div>
           <div class="checkbox-row" id="m-offset-row" style="display:none;"><input type="checkbox" id="m-offset" ${checked(tc.offset_fallback)}><label for="m-offset">Force OFFSET segments</label><span class="hint" style="margin-left:8px;">Use OFFSET-based splitting instead of PK range</span></div>
         </details>

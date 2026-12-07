@@ -362,3 +362,98 @@ func oracleWriter(t *testing.T, db *sql.DB) (chan struct{}, chan struct{}, *atom
 	}()
 	return stop, done, &ops
 }
+
+// TestLiveOracleUndecodableFails: a change LogMiner can't decode (here a
+// native JSON column added mid-stream, mined as UNSUPPORTED) can't be got
+// past by restarting capture, so the migration fails with the error instead
+// of staying in_progress while the worker restarts forever (#228).
+func TestLiveOracleUndecodableFails(t *testing.T) {
+	dsn := os.Getenv("XFERDB_TEST_ORACLE_LIVE")
+	if dsn == "" {
+		t.Skip("XFERDB_TEST_ORACLE_LIVE not set; skipping Oracle live migration test")
+	}
+	ctx := context.Background()
+	src, err := sql.Open("oracle", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	src.ExecContext(ctx, "DROP TABLE LV_PERM PURGE") //nolint:errcheck // may not exist
+	for _, stmt := range []string{
+		`CREATE TABLE lv_perm (id NUMBER(10) PRIMARY KEY, name VARCHAR2(40))`,
+		`INSERT INTO lv_perm SELECT LEVEL, 'row ' || LEVEL FROM dual CONNECT BY LEVEL <= 100`,
+		`COMMIT`,
+	} {
+		if _, err := src.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	t.Cleanup(func() { src.ExecContext(context.Background(), "DROP TABLE LV_PERM PURGE") }) //nolint:errcheck
+
+	dir := t.TempDir()
+	db, err := state.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	launcher := &live.InProcessLauncher{}
+	defer launcher.StopAll()
+	s := NewServer(db, slog.New(slog.DiscardHandler))
+	s.EnableLive(filepath.Join(dir, "cdc"), launcher)
+	s.live.Interval = 200 * time.Millisecond
+	s.live.QuietWait = 500 * time.Millisecond
+	hs := httptest.NewServer(s.Handler())
+	defer func() {
+		s.live.Shutdown()
+		hs.Close()
+	}()
+
+	var p, m struct {
+		ID string `json:"id"`
+	}
+	post(t, hs.URL+"/api/v1/projects", map[string]any{
+		"name":            fmt.Sprintf("operm-%d", time.Now().UnixNano()),
+		"source_config":   map[string]any{"type": "oracle", "dsn": dsn},
+		"target_config":   map[string]any{"type": "sqlite", "dsn": filepath.Join(dir, "target.db")},
+		"transfer_config": map[string]any{"tables": []string{"lv_perm"}},
+	}, http.StatusCreated, &p)
+	post(t, hs.URL+"/api/v1/projects/"+p.ID+"/migrations", map[string]any{
+		"mode": "live", "tables": []string{"lv_perm"},
+	}, http.StatusCreated, &m)
+	waitLiveFor(t, hs, m.ID, "streaming", liveWait, func(l liveMig) bool { return l.Phase == "streaming" })
+
+	for _, stmt := range []string{
+		`ALTER TABLE lv_perm ADD (j JSON)`,
+		`INSERT INTO lv_perm (id, name, j) VALUES (1001, 'json', '{"a":1}')`,
+		`COMMIT`,
+	} {
+		if _, err := src.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	// A cutover started now waits at drain for the change capture can't get
+	// past: it must end with the migration rather than wait forever. (It may
+	// be refused if the migration has failed already.)
+	if resp, err := http.Post(hs.URL+"/api/v1/migrations/"+m.ID+"/cutover", "application/json", strings.NewReader("{}")); err != nil {
+		t.Fatal(err)
+	} else {
+		resp.Body.Close()
+		t.Logf("cutover request: %s", resp.Status)
+	}
+	var l liveMig
+	for deadline := time.Now().Add(3 * time.Minute); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		l = liveMig{}
+		get(t, hs.URL+"/api/v1/migrations/"+m.ID, &l)
+		if l.Status == "failed" {
+			break
+		}
+	}
+	if l.Status != "failed" {
+		var raw map[string]any
+		get(t, hs.URL+"/api/v1/migrations/"+m.ID, &raw)
+		t.Fatalf("status %s, phase %s after an undecodable change; want failed. live: %v", l.Status, l.Phase, raw["live"])
+	}
+	if !strings.Contains(l.Error, "can't decode") {
+		t.Errorf("error = %q, want LogMiner's decode error", l.Error)
+	}
+}
