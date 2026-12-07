@@ -141,6 +141,30 @@ func (w *Writer) Last() (uint64, Position) {
 	return w.posSeq, w.lastPos
 }
 
+// LastQueued returns the Pos of the last complete transaction in the queue
+// in dir, as OpenWriter would recover it, without opening the queue for
+// writing: what capture resumes from (with its confirmed position) while it
+// isn't running. nil when the queue holds none.
+func LastQueued(dir string) (Position, error) {
+	segs, err := listSegments(dir)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(segs) - 1; i >= 0; i-- {
+		_, _, pos, err := scanSegment(filepath.Join(dir, segName(segs[i])))
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue // removed by apply meanwhile
+			}
+			return nil, err
+		}
+		if pos != nil {
+			return pos, nil
+		}
+	}
+	return nil, nil
+}
+
 // Append assigns the next seqs to changes and writes them. They are not
 // visible to readers, or safe to ack to the source, until Sync returns.
 func (w *Writer) Append(changes ...*Change) error {

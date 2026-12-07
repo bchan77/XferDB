@@ -420,14 +420,18 @@ Sampling will miss rare fields. Every target table gets an `_extra jsonb` column
 
 ### Segment Workers
 
-For the first implementation: **sequential reads only** (no parallel PK-range splits).
+First implementation: sequential reads only. Since #201, `--segment-workers` splits a
+collection into `_id` ranges (`adapters.SegmentSplitter`, `adapters/mongo/segments.go`): a
+`$sample` of about 100 `_id`s per segment, sorted by the server in BSON order, is cut at its
+quantiles. `$gte`/`$lt` never cross a BSON type group, so each type group the sample saw is cut
+within itself by its share of the sample, and one more segment (`$type` only) takes every type
+the sample didn't see. ObjectId min/max splitting was rejected: its boundaries are time-based,
+not distribution-based. The engine (`engine/segments.go`) copies the ranges from a shared queue,
+each with its own checkpoint (`seg:` + JSON), written before the copy starts so a resume reuses
+the same ranges and goes on from each range's last `_id`.
 
-ObjectId range splitting is possible in theory (hex-sortable min/max split) but the
-boundaries are time-based, not data-distribution-based, which produces uneven segments
-for older collections. Deferred to a follow-up.
-
-The OFFSET fallback also does not apply — MongoDB OFFSET is a full collection scan and
-performs poorly on large collections. We use the keyset cursor exclusively.
+The OFFSET fallback does not apply: MongoDB OFFSET is a full collection scan and performs
+poorly on large collections.
 
 ---
 

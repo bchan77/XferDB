@@ -631,12 +631,6 @@ func (e *Engine) connect(ctx context.Context) error {
 
 	// MongoDB adapters need the schema plan injected after connect.
 	if mongoSrc, ok := src.(*mongo.Source); ok {
-		// MongoDB uses keyset pagination, not offset-based. Segment workers
-		// split tables by offset ranges which doesn't work with MongoDB.
-		if e.project.TransferConfig.SegmentWorkers > 1 {
-			return fmt.Errorf("--segment-workers is not supported for MongoDB sources (use --table-workers instead)")
-		}
-
 		plan, err := e.db.GetPlanForProject(ctx, e.project.ID)
 		if err != nil {
 			return fmt.Errorf("load schema plan: %w", err)
@@ -693,6 +687,18 @@ func (e *Engine) fail(ctx context.Context, err error) error {
 	e.db.SetMigrationError(writeCtx, e.migrationID, err) //nolint:errcheck
 	e.emit(ProgressEvent{Kind: EventError, Err: err, Timestamp: time.Now()})
 	return err
+}
+
+// SelectTables returns the tables a migration with this table filter would
+// copy, and the filter names that match none of them. An empty filter
+// selects every table. Used by the pre-migration estimate (#104) so it sizes
+// what the run will copy.
+func SelectTables(tables []adapters.TableSchema, filters []string) (selected []adapters.TableSchema, missing []string) {
+	if len(filters) == 0 {
+		return tables, nil
+	}
+	selected = filterTables(tables, filters)
+	return selected, missingRequestedTables(selected, filters)
 }
 
 // filterTables returns the subset of schemas whose names match the filter list,

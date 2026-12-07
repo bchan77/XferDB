@@ -20,6 +20,20 @@ type ConnectionConfig struct {
 	// empty means public. Other adapters ignore it.
 	Schema string `json:"schema,omitempty" yaml:"schema,omitempty"`
 	DSN    string `json:"dsn" yaml:"dsn"` // optional raw DSN; overrides individual fields if set
+	// AuthMethod is how the login is authenticated: "" or "password" (the
+	// Password, or the DSN's), or "aws_iam" (AWS RDS/Aurora IAM: a token
+	// signed with the process's AWS credentials for every new connection;
+	// PostgreSQL and MySQL; adapters/iam).
+	AuthMethod string `json:"auth_method,omitempty" yaml:"auth_method,omitempty"`
+	// AWSRegion is the region aws_iam signs for; empty takes the one an RDS
+	// endpoint names, else the AWS config's.
+	AWSRegion string `json:"aws_region,omitempty" yaml:"aws_region,omitempty"`
+	// MiningDSN is an Oracle source's LogMiner connection for a live
+	// migration (#196): an oracle:// DSN to the root container (CDB$ROOT)
+	// as a common user, for a database whose pluggable databases can't run
+	// LogMiner themselves (19c). Its host and port default to the source's.
+	// Other adapters ignore it.
+	MiningDSN string `json:"mining_dsn,omitempty" yaml:"mining_dsn,omitempty"`
 }
 
 // ErrorPolicy defines how transfer errors are handled.
@@ -225,6 +239,21 @@ type BatchOptions struct {
 	Keyset   bool
 	KeyAfter []string
 	KeyUpTo  []string
+	// Segment, when set, limits the read to one of the segments
+	// SegmentSplitter.SplitSegments returned, paged by LastPK/LastKey as a
+	// read of the whole table is.
+	Segment string
+}
+
+// SegmentSplitter is implemented by sources that can cut a table into key
+// ranges for several workers to copy at once without an integer key
+// (MongoDB's _id, #201).
+type SegmentSplitter interface {
+	// SplitSegments returns up to n segments that together hold every row
+	// of the table exactly once, as opaque tokens for
+	// BatchOptions.Segment. Fewer than two means the table isn't worth
+	// splitting.
+	SplitSegments(ctx context.Context, table string, n int) ([]string, error)
 }
 
 // Batch holds a set of records read from a source table.
