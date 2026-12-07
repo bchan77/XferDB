@@ -42,6 +42,9 @@ type Source struct {
 	// accurateCounts uses CountDocuments instead of EstimatedDocumentCount.
 	// Slower but accurate — useful when estimates are unreliable.
 	accurateCounts bool
+
+	// filters are the row filters (#106, rowfilter.go); set before any read.
+	filters adapters.RowFilters
 }
 
 // NewSource returns an uninitialised Source. Call Connect before use.
@@ -234,6 +237,13 @@ func (s *Source) SetAccurateCounts(enabled bool) {
 
 func (s *Source) GetRowCount(ctx context.Context, table string) (int64, error) {
 	coll := s.client.Database(s.database).Collection(s.collectionFor(table))
+	if cond, err := s.rowFilter(table); err != nil || cond != nil {
+		// A filtered collection has no estimate: count the matches.
+		if err != nil {
+			return 0, err
+		}
+		return coll.CountDocuments(ctx, cond)
+	}
 	if s.accurateCounts {
 		// CountDocuments does a full collection scan — accurate but slow.
 		// Use a longer timeout (5 min) since large collections can take a while.
@@ -289,7 +299,11 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 	}
 
 	limit := int64(opts.Limit)
-	records, lastDoc, err := s.findBatch(ctx, coll, filter, limit, plan, extraCol)
+	page, err := s.where(table, filter)
+	if err != nil {
+		return nil, err
+	}
+	records, lastDoc, err := s.findBatch(ctx, coll, page, limit, plan, extraCol)
 	if err != nil {
 		return nil, err
 	}
@@ -301,6 +315,9 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 	if len(records) == 0 && hasLast {
 		if later := laterIDTypes(lastID); len(later) > 0 {
 			filter = bson.D{{Key: "_id", Value: bson.D{{Key: "$type", Value: later}}}}
+			if filter, err = s.where(table, filter); err != nil {
+				return nil, err
+			}
 			records, lastDoc, err = s.findBatch(ctx, coll, filter, limit, plan, extraCol)
 			if err != nil {
 				return nil, err
@@ -334,9 +351,13 @@ func (s *Source) IntKeyBounds(ctx context.Context, table, col string) (int64, in
 		return 0, 0, false, nil
 	}
 	coll := s.client.Database(s.database).Collection(collection)
+	match, err := s.where(table, bson.D{})
+	if err != nil {
+		return 0, 0, false, err
+	}
 	end := func(dir int) (float64, bool, error) {
 		var doc bson.D
-		err := coll.FindOne(ctx, bson.D{}, options.FindOne().
+		err := coll.FindOne(ctx, match, options.FindOne().
 			SetSort(bson.D{{Key: "_id", Value: dir}}).
 			SetProjection(bson.D{{Key: "_id", Value: 1}})).Decode(&doc)
 		if errors.Is(err, mongo.ErrNoDocuments) {
@@ -416,6 +437,10 @@ func (s *Source) stream(ctx context.Context, table string, filter bson.D, fn fun
 	plan := s.planByCollection[collection]
 	extraCol := s.extraColByCollection[collection]
 	coll := s.client.Database(s.database).Collection(collection)
+	filter, err := s.where(table, filter)
+	if err != nil {
+		return err
+	}
 	cursor, err := coll.Find(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("find %s: %w", collection, err)
