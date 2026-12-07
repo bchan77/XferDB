@@ -109,6 +109,13 @@ type Retention struct {
 	// Lost means the source has dropped log the stream needs: changes are
 	// gone, and the stream can't go on.
 	Lost bool `json:"lost,omitempty"`
+	// For a source whose log is measured in time (MongoDB's oplog on a
+	// replica set): WindowSeconds is how much history the log holds now
+	// (newest entry minus oldest), and LeftSeconds how far the resume point
+	// is from the oldest entry, about how long until the log drops changes
+	// the stream still needs at the current write rate. nil when unknown.
+	WindowSeconds *float64 `json:"window_seconds,omitempty"`
+	LeftSeconds   *float64 `json:"left_seconds,omitempty"`
 }
 
 // Partial reports whether the change leaves some columns as they are.
