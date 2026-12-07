@@ -5,6 +5,13 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **Several workers per MongoDB collection.** `--segment-workers` (the *Segment workers*
+  setting) now works for MongoDB sources: a collection is cut into `_id` ranges of about equal
+  size, from a sample of its `_id`s, and the ranges are copied at once, so the largest collection
+  no longer copies alone with one reader at the end of a migration. Each range is checkpointed,
+  so a resumed migration goes on from where each range stopped. Collections whose `_id`s are of
+  several types are cut within each type. Measured with 2M documents (MongoDB 8.0 to PostgreSQL
+  16): 2m 10s with one reader, 48s with 4 segment workers, 42s with 8 (#201).
 - **MariaDB source and target.** A new adapter type, `mariadb` (`mariadb://`), runs the MySQL
   adapter. A `mysql://` URL that reaches a MariaDB server is handled as MariaDB too. Changes:
   - MariaDB's JSON (`LONGTEXT` with a `json_valid` check) is read as JSON.

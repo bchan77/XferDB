@@ -250,9 +250,9 @@ func (s *Source) GetRowCount(ctx context.Context, table string) (int64, error) {
 	return coll.EstimatedDocumentCount(ctx)
 }
 
-// GetPKRange is not supported for MongoDB — ObjectId range splits are deferred
-// to a future milestone. Returning an error causes the engine to use sequential
-// keyset mode instead.
+// GetPKRange is not supported for MongoDB: a collection is split by _id
+// ranges through SplitSegments instead (segments.go). Returning an error
+// keeps the engine off integer PK ranges.
 func (s *Source) GetPKRange(_ context.Context, _, _ string) (int64, int64, error) {
 	return 0, 0, fmt.Errorf("mongo: PK range splitting not supported; use sequential keyset mode")
 }
@@ -266,6 +266,9 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 	}
 	if opts.Keyset {
 		return s.readKeyset(ctx, table, opts)
+	}
+	if opts.Segment != "" {
+		return s.readSegment(ctx, table, opts)
 	}
 	collection := s.collectionFor(table)
 	plan := s.planByCollection[collection]
@@ -305,20 +308,7 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 		}
 	}
 
-	if len(records) == 0 {
-		return &adapters.Batch{}, nil
-	}
-
-	lastKey, err := encodeLastKey(lastDoc)
-	if err != nil {
-		return nil, fmt.Errorf("encode last key: %w", err)
-	}
-
-	return &adapters.Batch{
-		Records: records,
-		Size:    len(records),
-		LastKey: lastKey,
-	}, nil
+	return keysetBatch(records, lastDoc)
 }
 
 // StreamTable implements adapters.TableStreamer: every document of the

@@ -217,6 +217,21 @@ type BatchOptions struct {
 	Keyset   bool
 	KeyAfter []string
 	KeyUpTo  []string
+	// Segment, when set, limits the read to one of the segments
+	// SegmentSplitter.SplitSegments returned, paged by LastPK/LastKey as a
+	// read of the whole table is.
+	Segment string
+}
+
+// SegmentSplitter is implemented by sources that can cut a table into key
+// ranges for several workers to copy at once without an integer key
+// (MongoDB's _id, #201).
+type SegmentSplitter interface {
+	// SplitSegments returns up to n segments that together hold every row
+	// of the table exactly once, as opaque tokens for
+	// BatchOptions.Segment. Fewer than two means the table isn't worth
+	// splitting.
+	SplitSegments(ctx context.Context, table string, n int) ([]string, error)
 }
 
 // Batch holds a set of records read from a source table.
