@@ -54,6 +54,7 @@ export const api = {
   // mode 'live' adds the live-migration checks (#102).
   preflight: (id, mode) => req('POST', `/api/v1/projects/${encodeURIComponent(id)}/preflight`, mode ? { mode } : undefined),
   analyze: (id, body) => req('POST', `/api/v1/projects/${encodeURIComponent(id)}/analyze`, body || {}),
+  estimate: (id, body) => req('POST', `/api/v1/projects/${encodeURIComponent(id)}/estimate`, body || {}),
   getTableSchema: (id, table) =>
     req('GET', `/api/v1/projects/${encodeURIComponent(id)}/tables/${encodeURIComponent(table)}`),
 

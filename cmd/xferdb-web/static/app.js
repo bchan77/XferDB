@@ -2329,6 +2329,41 @@ const LIVE_PHASES = [
   ['cutover', 'Cutover'],
 ];
 
+// estimateCardHTML renders POST /projects/:id/estimate (#104): totals, the
+// duration range and what it was timed by, warnings, and the largest tables.
+// Row counts from statistics are approximate and marked "~".
+function estimateCardHTML(e) {
+  const d = e.estimated_duration_seconds;
+  let duration = 'unknown';
+  if (d) duration = d.min === d.max ? `about ${fmtDuration(d.min)}` : `${fmtDuration(d.min)} – ${fmtDuration(d.max)}`;
+  const size = fmtBytes(e.total_bytes) + (e.bytes_partial ? ' <span class="hint">(some tables\' size unknown)</span>' : '');
+  const warnings = (e.warnings || []).map(w => `
+    <div style="margin:4px 0;font-size:13px;"><span class="badge warn">${esc(w.type.replace(/_/g, ' '))}</span> <span class="mono">${esc(w.table)}</span> ${esc(w.message)}</div>`).join('');
+  const tables = e.table_details || [];
+  const shown = tables.slice(0, 10);
+  const rows = shown.map(t => `
+    <tr><td class="mono">${esc(t.name)}</td>
+      <td class="num">${t.rows_from === 'statistics' ? '~' : ''}${esc(fmtInt(t.rows))}</td>
+      <td class="num">${t.bytes != null ? esc(fmtBytes(t.bytes)) : '–'}</td>
+      <td>${t.has_primary_key ? 'yes' : '<span class="badge warn">no</span>'}</td></tr>`).join('');
+  return `
+    <div class="card" id="estimateCard" style="margin-bottom:12px;">
+      <strong>Estimate</strong>
+      <table class="kv" style="margin-top:8px;">
+        <tr><td>Tables</td><td>${esc(fmtInt(e.tables))}</td></tr>
+        <tr><td>Rows</td><td>${esc(fmtInt(e.total_rows))}</td></tr>
+        <tr><td>Size</td><td>${size}</td></tr>
+        <tr><td>Duration</td><td><strong>${esc(duration)}</strong>${e.duration_note ? `<div class="hint">${esc(e.duration_note)}</div>` : ''}</td></tr>
+      </table>
+      ${warnings ? `<div style="margin-top:8px;">${warnings}</div>` : ''}
+      ${rows ? `
+      <details class="advanced" style="margin-top:8px;">
+        <summary>Largest tables${tables.length > shown.length ? ` (${shown.length} of ${tables.length})` : ''}</summary>
+        <table class="schema-steps summary-objects" style="margin-top:6px;"><tr><th>Table</th><th class="num">Rows</th><th class="num">Size</th><th>Primary key</th></tr>${rows}</table>
+      </details>` : ''}
+    </div>`;
+}
+
 function fmtBytes(n) {
   n = n || 0;
   if (n < 1024) return `${n} B`;
@@ -2791,6 +2826,8 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
         <div id="tableSelectBlock"></div>
       </details>
       <div id="startErr"></div>
+      <div id="estimateArea"></div>
+      <button class="btn" id="estimateBtn" title="Size this migration from the source's statistics, without running it">Estimate</button>
       <button class="btn primary" id="startMigBtn">Run Migration</button>
       <div style="margin-top:18px;">
         <details class="advanced"><summary>History</summary><div id="migHistory"></div></details>
@@ -2891,6 +2928,38 @@ function mountMigSection(container, projectId, sourceType, targetType, getTables
       });
     };
     updateTableSelect();
+
+    // Estimate (#104): the rows, bytes and time of the run the form describes
+    // (its workers, batch size and selected tables), without starting it.
+    document.getElementById('estimateBtn').addEventListener('click', async () => {
+      const area = document.getElementById('estimateArea');
+      const body = {
+        table_workers: intField('m-workers', 1, 1),
+        segment_workers: intField('m-segment', 0, 0),
+        batch_size: intField('m-batch', 1000, 1),
+      };
+      const tableBoxes = container.querySelectorAll('.table-cb');
+      if (tableBoxes.length > 0) {
+        const selected = Array.from(container.querySelectorAll('.table-cb:checked')).map(cb => cb.value);
+        if (selected.length === 0) {
+          area.innerHTML = errorBanner('Select at least one table to estimate.');
+          return;
+        }
+        if (selected.length < tableBoxes.length) body.tables = selected;
+      }
+      const btn = document.getElementById('estimateBtn');
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span> Estimating…';
+      try {
+        area.innerHTML = estimateCardHTML(await api.estimate(projectId, body));
+      } catch (err) {
+        area.innerHTML = errorBanner('Could not estimate: ' + err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Estimate';
+      }
+    });
+
     document.getElementById('startMigBtn').addEventListener('click', async () => {
       const mode = document.querySelector('input[name=schemaMode]:checked').value;
       const body = {
