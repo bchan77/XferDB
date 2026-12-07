@@ -609,6 +609,18 @@ func (e *Engine) fail(ctx context.Context, err error) error {
 	return err
 }
 
+// SelectTables returns the tables a migration with this table filter would
+// copy, and the filter names that match none of them. An empty filter
+// selects every table. Used by the pre-migration estimate (#104) so it sizes
+// what the run will copy.
+func SelectTables(tables []adapters.TableSchema, filters []string) (selected []adapters.TableSchema, missing []string) {
+	if len(filters) == 0 {
+		return tables, nil
+	}
+	selected = filterTables(tables, filters)
+	return selected, missingRequestedTables(selected, filters)
+}
+
 // filterTables returns the subset of schemas whose names match the filter list,
 // case-insensitively. A postgres source names a table outside its own schema
 // "schema.table", so such a filter matches only that table. "public.orders"
