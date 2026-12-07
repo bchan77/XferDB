@@ -145,7 +145,20 @@ All notable changes to XferDB are documented here.
   `xferdb_cdc_retention_left_seconds` (#186). Not yet on a sharded cluster, whose shards' oplogs
   can't be read through `mongos` (#187).
 
+### Changed
+- **Migrations are about 2-4x faster on disks with slow fsync** (#274). The server's SQLite state file
+  (`~/.xferdb/state.db`) now uses a write-ahead log with `synchronous=NORMAL` instead of SQLite's
+  default rollback journal with `synchronous=FULL`. A migration commits its checkpoint and table
+  progress after every batch. With the default settings each commit took several fsyncs, and on the k8s
+  nodes those took most of a run's time: 2M rows pg16 → pg16 went from 176 s to 76 s (12 ms fsync),
+  and from 385-430 s to 111-115 s (20-30 ms). The state directory now also holds `state.db-wal` and
+  `state.db-shm` next to `state.db`; keep them together when copying the state while the server runs.
+  A killed server loses no committed state. After an OS crash or power loss, the last few checkpoints
+  can roll back, so a resumed migration repeats a few batches.
+
 ### Fixed
+- **A state path containing `?`, `#` or `%` opened the wrong file** (#274). The SQLite driver read a
+  `?` in the path as the start of its options. These characters are now escaped.
 - **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
   forever.** Through `mongos`, the check for a lost stream read too briefly and never saw the
   shards' *ChangeStreamHistoryLost*. So once capture had been down longer than a shard's oplog
