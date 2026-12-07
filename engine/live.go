@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/adapters/iam"
 	"gitea.homelab.local/nextdevops/XferDB/state"
 )
 
@@ -217,8 +218,12 @@ func stageSchema(tables []adapters.TableSchema, stage SchemaStage) []adapters.Ta
 }
 
 // nativeSchemaFor reports whether a run of project uses pg_dump for the
-// target schema, as Run decides it.
+// target schema, as Run decides it. A login signed with IAM (aws_iam) isn't:
+// pg_dump and psql would need the token, so the adapters make the schema.
 func nativeSchemaFor(project *adapters.Project, plan []state.SchemaPlanRow) bool {
+	if iam.Enabled(project.SourceConfig) || iam.Enabled(project.TargetConfig) {
+		return false
+	}
 	if !adapters.PostgresFamily(project.SourceConfig.Type) || !adapters.PostgresFamily(project.TargetConfig.Type) || len(plan) > 0 || len(project.TransferConfig.ExcludeColumns) > 0 || len(project.TransferConfig.Transforms) > 0 || len(project.TransferConfig.RenameTables) > 0 || len(project.TransferConfig.RenameColumns) > 0 || !hasPgTools() {
 		return false
 	}
