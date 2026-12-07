@@ -94,11 +94,6 @@ func oplogRange(ctx context.Context, client *mongo.Client) (oldest, newest bson.
 	return oldest, newest, true, nil
 }
 
-func oldestOplog(ctx context.Context, client *mongo.Client) (bson.Timestamp, bool, error) {
-	oldest, _, ok, err := oplogRange(ctx, client)
-	return oldest, ok, err
-}
-
 // shardCount returns how many shards a sharded cluster has.
 func shardCount(ctx context.Context, client *mongo.Client) (int, error) {
 	var res struct {
@@ -113,6 +108,105 @@ func shardCount(ctx context.Context, client *mongo.Client) (int, error) {
 // oplogWarnWindow is the oplog window below which readiness warns: the
 // capture worker can't be down (or behind) longer than it.
 const oplogWarnWindow = 24 * time.Hour
+
+// shardWindowProbes are how far back readiness opens a change stream on a
+// sharded cluster, longest first: the first one that still has its history
+// is a lower bound on the shortest shard oplog window (#187).
+var shardWindowProbes = []time.Duration{72 * time.Hour, oplogWarnWindow, 6 * time.Hour, time.Hour}
+
+// probeTimeout bounds one probe. A stream whose start a shard's oplog no
+// longer has fails at once; one that is still there may scan a long oplog
+// before its first batch, so running out of time means not lost.
+var probeTimeout = 5 * time.Second
+
+// shardedOplogCheck measures a sharded cluster's oplog window through
+// mongos, where local.oplog.rs can't be read: a change stream opened at a
+// past cluster time fails with ChangeStreamHistoryLost once a shard's oplog
+// no longer reaches back to it (one whose oplog never rolled over has lost
+// nothing). It needs no more privilege than the stream itself.
+func (s *Source) shardedOplogCheck(ctx context.Context) adapters.LiveCheck {
+	c := adapters.LiveCheck{Name: "oplog window"}
+	fix := "check every shard's oplog window (rs.printReplicationInfo() on each shard): the capture worker can't be down or behind for longer than the shortest one; raise the oplog size (replSetResizeOplog) or minimum retention (oplogMinRetentionHours) on the shards"
+	now, err := clusterTime(ctx, s.client.Database(s.database))
+	if err != nil {
+		c.Warning, c.Detail, c.Fix = true, err.Error(), fix
+		return c
+	}
+	reached := time.Duration(0)
+	for _, back := range shardWindowProbes {
+		at := bson.Timestamp{T: now.T - uint32(back/time.Second)}
+		ok, err := historyAt(ctx, s.client.Database(s.database), at)
+		if err != nil {
+			c.Warning, c.Fix = true, fix
+			c.Detail = fmt.Sprintf("couldn't open a change stream %s back to measure the shards' oplog window: %v", fmtWindow(back), err)
+			return c
+		}
+		if ok {
+			reached = back
+			break
+		}
+	}
+	longest := shardWindowProbes[0]
+	switch {
+	case reached == longest:
+		c.OK = true
+		c.Detail = fmt.Sprintf("every shard's oplog still has the last %s of changes (a change stream opened that far back through mongos)", fmtWindow(longest))
+	case reached >= oplogWarnWindow:
+		c.OK = true
+		c.Detail = fmt.Sprintf("every shard's oplog still has the last %s of changes, not %s (a change stream opened that far back through mongos)", fmtWindow(reached), fmtWindow(longest))
+	case reached > 0:
+		c.Warning, c.Fix = true, fix
+		c.Detail = fmt.Sprintf("a shard's oplog has dropped changes from the last %s: every shard's still has the last %s", fmtWindow(oplogWarnWindow), fmtWindow(reached))
+	default:
+		c.Warning, c.Fix = true, fix
+		c.Detail = fmt.Sprintf("a shard's oplog holds less than the last %s of changes", fmtWindow(shardWindowProbes[len(shardWindowProbes)-1]))
+	}
+	return c
+}
+
+// fmtWindow is d as hours (or minutes, under an hour).
+func fmtWindow(d time.Duration) string {
+	if d < time.Hour {
+		return d.Round(time.Second).String()
+	}
+	return fmt.Sprintf("%dh", int(d/time.Hour))
+}
+
+// clusterTime is the cluster time of the last write, as a command reports
+// it (operationTime).
+func clusterTime(ctx context.Context, db *mongo.Database) (bson.Timestamp, error) {
+	raw, err := db.RunCommand(ctx, bson.D{{Key: "ping", Value: 1}}).Raw()
+	if err != nil {
+		return bson.Timestamp{}, fmt.Errorf("current cluster time: %w", err)
+	}
+	v, err := raw.LookupErr("operationTime")
+	if err != nil {
+		return bson.Timestamp{}, errors.New("current cluster time: the server reports no operationTime")
+	}
+	t, i, ok := v.TimestampOK()
+	if !ok {
+		return bson.Timestamp{}, fmt.Errorf("current cluster time: operationTime is %s", v.Type)
+	}
+	return bson.Timestamp{T: t, I: i}, nil
+}
+
+// historyAt reports whether a change stream on db can still start at at:
+// false when the oplog (a shard's, through mongos) no longer reaches back
+// to it.
+func historyAt(parent context.Context, db *mongo.Database, at bson.Timestamp) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, probeTimeout)
+	defer cancel()
+	err := probeStream(ctx, db, options.ChangeStream().SetMaxAwaitTime(probeAwait).SetStartAtOperationTime(&at))
+	switch {
+	case err == nil:
+		return true, nil
+	case historyLost(err):
+		return false, nil
+	case ctx.Err() != nil && parent.Err() == nil:
+		return true, nil // still scanning past the start: it is there
+	}
+	return false, err
+}
 
 // LiveChecks implements adapters.LivePreflighter: what streaming changes
 // from this database needs.
@@ -162,9 +256,7 @@ func (s *Source) LiveChecks(ctx context.Context, tables []string) ([]adapters.Li
 	}
 
 	if topo == topoSharded {
-		add(adapters.LiveCheck{Name: "oplog window", Warning: true,
-			Detail: "each shard keeps its own oplog, which can't be read through mongos",
-			Fix:    "check every shard's oplog window (rs.printReplicationInfo() on each shard): the capture worker can't be down or behind for longer than the shortest one"})
+		add(s.shardedOplogCheck(ctx))
 	} else if oldest, newest, ok, err := oplogRange(ctx, s.client); err != nil {
 		add(adapters.LiveCheck{Name: "oplog window", Warning: true, Detail: err.Error()})
 	} else if !ok {

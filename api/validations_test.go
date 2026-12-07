@@ -434,3 +434,44 @@ func TestPerTableValidation(t *testing.T) {
 	}
 }
 
+
+// TestUpdateProjectKeepsMiningDSN: an Oracle source's mining connection
+// (#196) isn't shown back by the settings form, so a PUT without
+// source_config.mining_dsn keeps it, and "" removes it.
+func TestUpdateProjectKeepsMiningDSN(t *testing.T) {
+	srv, projectID := newSQLiteProject(t)
+	projURL := srv.URL + "/api/v1/projects/" + projectID
+	var p map[string]any
+	get(t, projURL, &p)
+	src := p["source_config"].(map[string]any)
+	update := func(mining any) string {
+		t.Helper()
+		s := map[string]any{}
+		for k, v := range src {
+			if k != "mining_dsn" {
+				s[k] = v
+			}
+		}
+		if mining != nil {
+			s["mining_dsn"] = mining
+		}
+		put(t, projURL, map[string]any{"name": p["name"], "source_config": s, "target_config": p["target_config"]}, http.StatusOK)
+		var after struct {
+			SourceConfig struct {
+				MiningDSN string `json:"mining_dsn"`
+			} `json:"source_config"`
+		}
+		get(t, projURL, &after)
+		return after.SourceConfig.MiningDSN
+	}
+	const dsn = "oracle://c%23%23miner:pw@/CDB1"
+	if got := update(dsn); got != dsn {
+		t.Fatalf("set: %q", got)
+	}
+	if got := update(nil); got != dsn {
+		t.Fatalf("left out: %q, want it kept", got)
+	}
+	if got := update(""); got != "" {
+		t.Fatalf("\"\": %q, want it removed", got)
+	}
+}

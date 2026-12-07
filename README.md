@@ -11,12 +11,30 @@
 | PostgreSQL | ✅ | ✅ | 14, 15, 16, 17 |
 | YugabyteDB | ✅ | ✅ | 2025.2, 2026.1 (type `yugabyte`; live migration source too) |
 | MySQL | ✅ | ✅ | 8.0, 8.4, 9.7, 26.7 |
+| MariaDB | ✅ | ✅ | 11.4 (type `mariadb`, `mariadb://`; the MySQL adapter; see [MariaDB](#mariadb)) |
 | SQLite | ✅ | ✅ | 3.x |
 | MongoDB | ✅ | 🔜 | 6.0, 7.0, 8.0, 8.2, 8.3 (live migration source too: replica set or sharded cluster) |
 | Oracle | ✅ | — | 21c, 23ai (type `oracle`; 12c+ expected to work; live migration source too; see [Oracle](#oracle)) |
 | Cassandra | 🔜 | 🔜 | — |
 
 > ✅ = Working &nbsp;|&nbsp; 🔜 = Planned
+
+### MariaDB
+
+MariaDB runs the MySQL adapter: give the type `mariadb` (or a `mariadb://` URL). A `mysql://`
+URL that reaches a MariaDB server works the same, since the adapter asks the server what it is.
+Where MariaDB differs from MySQL:
+
+- **JSON** is `LONGTEXT` with a `json_valid` check in MariaDB; XferDB reads it as JSON (`jsonb` on
+  PostgreSQL, `JSON` on MySQL).
+- **`UUID`, `INET4`, `INET6`** stay native on a MariaDB target. They become `uuid` and `inet` on
+  PostgreSQL, and `char(36)` and `varchar(43)` on MySQL.
+- **Column defaults:** MariaDB reports literals quoted and expressions unquoted. Expressions such
+  as `uuid()` and `curdate()` are translated like MySQL's.
+- **Sequences** (10.3+) are not copied. A column whose default takes a sequence's next value
+  keeps its values but gets no default on the target.
+- **`--bulk-copy`** uses `LOAD DATA LOCAL INFILE` as on MySQL, so the server needs
+  `local_infile=ON`.
 
 ### Tested Migration Paths
 
@@ -53,7 +71,7 @@ automated yet.
 - **Native schema transfer** — postgres→postgres migrations use `pg_dump`/`psql` to preserve extensions, custom types, vector indexes (`ivfflat`, `hnsw`), and exact index definitions
 - **Post-schema progress** — shows each index and constraint as it builds so the display never appears hung
 - **Parallel table migration** — migrate N tables concurrently with `--table-workers`
-- **Intra-table parallel segments** — split each table into N PK-range segments with `--segment-workers`; falls back to OFFSET for tables without an integer PK
+- **Intra-table parallel segments** — split each table into N PK-range segments with `--segment-workers`; falls back to OFFSET for tables without an integer PK; a MongoDB collection is split into `_id` ranges
 - **Bulk copy mode** — `--bulk-copy` uses each target's fast bulk-load path for high-throughput writes (postgres: `COPY`, mysql: `LOAD DATA LOCAL INFILE`, sqlite: batched inserts); combine with `--truncate` or `--recreate-schema`
 - **Data validation** — after a migration, compare source and target: row counts (L1), every row's content (L2, the default), or L2 plus a primary-key diff listing the differing rows (L3); for every source, MongoDB included. See [Validation](#validation)
 - **All PostgreSQL schemas** — a PostgreSQL source migrates every non-system schema by default; the optional *Schema* setting narrows it to one
@@ -492,6 +510,7 @@ xferdb list
 | Value transforms | `xferdb migrate --transform users.email=sha256` | Changes a column's values on the way to the target, with one rule per column: `sha256` (a text value's hex SHA-256, unsalted, so the same value gives the same hash in every table; a shorter `varchar(n)`/`char(n)` is made 64 wide), `null`, `default:<value>` (only NULLs are replaced) or `set:<value>` (every value). The rules are applied to each batch before it is written, so they work for every source and target, MongoDB included. Validation applies them to the source values before comparing, so a transformed table passes L2, and an L3 diff shows masked values. Foreign keys and CHECK constraints that use a transformed column are left out of the target. Refused: a primary key column; `sha256` on a column that isn't text; `null` on a NOT NULL column; `default`/`set` on a column in a unique index; `--live`. Saved per project as `transfer_config.transforms` (`{"users": {"email": "sha256"}}`); the flag replaces it for one run. A target table made by an earlier run keeps its old column widths, so use `--recreate-schema` when adding `sha256`. |
 | Rename | `xferdb migrate --rename-table users=customers --rename-column users.email=mail` | Gives tables and columns other names on the target; both flags take the source's names and can be repeated. Indexes, foreign keys (both ends) and CHECK expressions follow the new names, and validation pairs each source table and column with its new name. Refused: a name matching no copied table or column, two tables (or two columns of a table) ending up with one name, `--live`. Saved per project as `transfer_config.rename_tables` (`{"users": "customers"}`) and `rename_columns` (`{"users": {"email": "mail"}}`); either flag replaces both for one run. A PostgreSQL-to-PostgreSQL run with renames makes its schema without pg_dump. |
 | Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. |
+| Parallel per-table | `xferdb migrate --segment-workers 4` | Split each table into N segments; workers read/write in parallel. Uses PK ranges by default (no OFFSET scan penalty); falls back to OFFSET for tables without an integer PK. Add `--offset-segments` to force OFFSET mode. A MongoDB collection is split into `_id` ranges from a sample of its `_id`s, each range checkpointed. |
 | Async pipeline | `xferdb migrate --async-pipeline` | Decouples reading and writing with buffered channels. Readers fetch the next batch while writers flush the previous one. Combine with `--bulk-copy` for best throughput. |
 | Accurate counts | `xferdb migrate --accurate-counts` | Use exact MongoDB `CountDocuments` instead of `EstimatedDocumentCount`. Slower but gives accurate row totals and ETA. |
 | Schema only | API: `schema_only: true` | Creates tables, indexes, constraints — no data transfer. |
@@ -505,7 +524,7 @@ xferdb list
 
 **Step-by-step guide: [docs/LIVE_MIGRATION.md](docs/LIVE_MIGRATION.md)**: requirements and how to set them, the UI, CLI and API for each step, schema changes, cutover, WAL, and troubleshooting.
 
-A live migration copies the tables and then keeps streaming the source's changes to the target, so applications keep writing to the source during the copy. When you are ready to switch, stop the writes and cut over. The source must be **PostgreSQL** with `wal_level = logical`, **YugabyteDB** (source type `yugabyte`), **MongoDB** 4.2+ as a replica set or a sharded cluster (through one `mongos`; documents go through the schema plan as in the copy, and fields it doesn't know land in `_extra`), or **Oracle** 21c/23ai in ARCHIVELOG mode with primary key supplemental logging (read with LogMiner); see the guide for each one's requirements. The target can be PostgreSQL, YugabyteDB, MySQL or SQLite. Every migrated table needs a primary key.
+A live migration copies the tables and then keeps streaming the source's changes to the target, so applications keep writing to the source during the copy. When you are ready to switch, stop the writes and cut over. The source must be **PostgreSQL** with `wal_level = logical`, **YugabyteDB** (source type `yugabyte`), **MongoDB** 4.2+ as a replica set or a sharded cluster (through one `mongos`; documents go through the schema plan as in the copy, and fields it doesn't know land in `_extra`), or **Oracle** 19c/21c/23ai in ARCHIVELOG mode with primary key supplemental logging (read with LogMiner); see the guide for each one's requirements. The target can be PostgreSQL, YugabyteDB, MySQL or SQLite. Every migrated table needs a primary key.
 
 1. **Readiness.** *Settings → Check live migration readiness*, `xferdb migrate --preflight --live`, or `POST /projects/:id/preflight` with `{"mode":"live"}`; checks `wal_level`, the replication privilege, free slots and WAL senders, primary keys, and permission to create the publication (MongoDB: a replica set or sharded cluster, 4.2+, that the login can open a change stream, and the oplog window; Oracle: ARCHIVELOG mode, supplemental logging, the LogMiner and flashback privileges, key types, and on 21c `archive_lag_target`).
 2. **Start.** Tick *Live migration* on the migration form, or run `xferdb migrate --live`. XferDB creates a replication slot and publication (nothing on MongoDB, whose change stream reads the oplog), copies the tables, catches up on what was written meanwhile, then streams. The capture and apply workers run as their own processes and survive a server restart.
@@ -602,8 +621,10 @@ driver, so no Oracle client software is needed next to it.
   materialized views' tables and logs.
 - **Live migration** (beta) from Oracle 21c and 23ai reads changes with LogMiner, which every
   edition has; nothing is created on the source. It needs ARCHIVELOG mode, primary key
-  supplemental logging and the LogMiner privileges the readiness check lists. See
-  [docs/LIVE_MIGRATION.md](docs/LIVE_MIGRATION.md).
+  supplemental logging and the LogMiner privileges the readiness check lists. On 19c, where a
+  pluggable database can't run LogMiner, add a **mining connection**: a common user in the root
+  container (`--source-mining 'oracle://C%23%23XFERDB:pw@/ORCLCDB'`, `mining_dsn`, or the
+  settings page). See [docs/LIVE_MIGRATION.md](docs/LIVE_MIGRATION.md).
 
 ---
 
@@ -638,6 +659,37 @@ oracle://user:pass@host:2484/ORCLPDB1?SSL=true      # TLS
 >
 > **MongoDB:** when the URI names a database but the user is defined in `admin`, add `?authSource=admin`, or authentication fails.
 
+### AWS IAM sign-in (RDS and Aurora)
+
+PostgreSQL and MySQL on RDS or Aurora can sign in with IAM database authentication instead of a
+password. Leave the password out, and set `auth_method: aws_iam`: in the config file, with
+`--source-auth aws_iam` / `--target-auth aws_iam` on `project create`, or under
+*Authentication* in the web UI.
+
+```bash
+xferdb project create -n from-rds \
+  --source 'postgres://iam_user@mydb.abc123.us-east-1.rds.amazonaws.com:5432/app' --source-auth aws_iam \
+  --target 'postgres://user:pass@target-host:5432/app'
+```
+
+- **Signing.** `xferdb server` signs a token for each new connection with the AWS credentials it
+  finds: environment variables, `AWS_PROFILE`, web identity (EKS service accounts), or an EC2,
+  ECS or Lambda role. The token is valid for 15 minutes, which only matters when a connection
+  opens, so long migrations aren't cut off.
+- **Region.** The region is `aws_region` / `--source-aws-region`, else the one the RDS endpoint
+  names, else `AWS_REGION`.
+- **AWS side.** The AWS identity needs `rds-db:connect` on
+  `arn:aws:rds-db:<region>:<account>:dbuser:<DbiResourceId>/<user>`, and the instance needs IAM
+  database authentication turned on.
+- **Database user.** PostgreSQL: `GRANT rds_iam TO <user>`. MySQL:
+  `CREATE USER <user> IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'`.
+- **TLS.** RDS only accepts IAM sign-ins over TLS. PostgreSQL's `ssl_mode` defaults to `require`.
+  MySQL uses TLS without checking the certificate, since RDS's CA isn't in the system's trust
+  store; set `ssl_mode: verify-full` to check it against the system's CAs.
+- **Schema.** A PostgreSQL-to-PostgreSQL migration that signs in this way creates the target
+  schema through XferDB's adapters, not pg_dump.
+- **Not yet:** Google Cloud SQL and Azure sign-in.
+
 ---
 
 ## Preflight error hints
@@ -649,6 +701,7 @@ XferDB detects common connection problems and gives actionable hints:
 | `database does not exist` | Create the database first: `CREATE DATABASE name;` — or, for the target, click *Create database* in the web UI |
 | `SSL off` / `pg_hba.conf` | Add `?sslmode=require` to the DSN |
 | `authentication failed` | Check username and password |
+| `authentication failed` with `aws_iam` | The AWS identity needs `rds-db:connect` for the user, the instance needs IAM authentication turned on, and the user needs `rds_iam` (PostgreSQL) or `AWSAuthenticationPlugin` (MySQL) |
 | `connection refused` | Check host, port, and that the server is running |
 | `i/o timeout` | Check firewall rules or network connectivity |
 | `ORA-01017` (Oracle) | Check username and password (case-sensitive) |
@@ -829,7 +882,7 @@ from their safe defaults.
 | **Schema mode** | Keep existing, Truncate first, or Drop & recreate target tables |
 | **Table workers** | Number of tables to migrate concurrently |
 | **Batch size** | Rows per INSERT batch |
-| **Segment workers** | Parallel workers per table (splits by PK range) |
+| **Segment workers** | Parallel workers per table (splits by PK range; MongoDB: by `_id` range) |
 | **Validation** | After migration, as each table finishes, or skip |
 | **Validation level** | L1, L2 or L3 (see [Validation](#validation)) |
 | **L3 sample (%)** | Share of a failing table the L3 diff checks; 0 checks every row |
@@ -902,8 +955,10 @@ go build -o xferdb ./cmd/xferdb
 - [x] All PostgreSQL schemas by default
 - [x] Oracle source adapter (21c, 23ai)
 - [x] Live migration from Oracle (LogMiner; 21c, 23ai)
-- [ ] Live migration from Oracle 19c (mining from the root container, #196)
+- [x] Live migration from Oracle 19c (mining from the root container, #196; tested on 23ai's root, no 19c image yet)
 - [ ] MongoDB target adapter
+- [x] AWS IAM sign-in for RDS and Aurora (PostgreSQL, MySQL; #107)
+- [ ] Google Cloud SQL and Azure sign-in (#107)
 - [x] Web UI (projects, live table browser, migration status/controls, schema editor for every adapter pairing)
 - [ ] WebSocket live progress
 - [ ] Scheduled / repeated migrations

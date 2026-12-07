@@ -125,9 +125,9 @@ tables that did complete are still validated.`,
 			extra["validation_sample"] = validationSample
 		}
 
-		var loader *config.Loader
-		if l, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-			loader = l
+		loader, err := loadSettings()
+		if err != nil {
+			return err
 		}
 		req := transferRequest(cmd.Flags(), loader)
 
@@ -230,7 +230,7 @@ func init() {
 	migrateCmd.Flags().Bool("recreate-schema", false, "Drop and recreate target tables before migrating")
 	migrateCmd.Flags().Bool("truncate", false, "Truncate target tables before loading data (keeps schema)")
 	migrateCmd.Flags().Int("table-workers", 0, "Number of tables to migrate concurrently (0 = use the project's setting)")
-	migrateCmd.Flags().Int("segment-workers", 0, "Number of parallel workers per table (splits by PK range; falls back to OFFSET when no integer PK; 0 = use the project's setting)")
+	migrateCmd.Flags().Int("segment-workers", 0, "Number of parallel workers per table (splits by PK range; falls back to OFFSET when no integer PK; MongoDB: by _id range; 0 = use the project's setting)")
 	migrateCmd.Flags().Bool("offset-segments", false, "Force OFFSET-based segment splitting even when a PK is available (use with --segment-workers)")
 	migrateCmd.Flags().Int("batch-size", 0, "Rows per batch (overrides the project default; 0 = use project default)")
 	migrateCmd.Flags().Bool("bulk-copy", false, "Use the target's fast bulk-load path for writes — postgres: COPY, mysql: LOAD DATA LOCAL INFILE, sqlite: batched inserts (faster; combine with --truncate or --recreate-schema)")
@@ -427,15 +427,19 @@ func resolveProjectID(name string) (string, error) {
 		}
 	}
 
-	if loader, cfgErr := config.Load(ConfigPath); cfgErr == nil {
-		if proj := loader.FindProject(name); proj != nil {
-			id, err := createProject(proj.Name, proj.Description, proj.Source, proj.Target, proj.Transfer)
-			if err != nil {
-				return "", fmt.Errorf("auto-create project %q from %s: %w", name, loader.Path(), err)
-			}
-			fmt.Printf("Project %q not found on the server; created it from %s.\n", name, loader.Path())
-			return id, nil
+	loader, cfgErr := config.Load(ConfigPath)
+	if cfgErr != nil {
+		// The project may well be defined there: say why it wasn't read
+		// rather than only "not found" (#258).
+		return "", fmt.Errorf("project %q not found on the server, and the config file could not be read: %w", name, cfgErr)
+	}
+	if proj := loader.FindProject(name); proj != nil {
+		id, err := createProject(proj.Name, proj.Description, proj.Source, proj.Target, proj.Transfer)
+		if err != nil {
+			return "", fmt.Errorf("auto-create project %q from %s: %w", name, loader.Path(), err)
 		}
+		fmt.Printf("Project %q not found on the server; created it from %s.\n", name, loader.Path())
+		return id, nil
 	}
 
 	return "", fmt.Errorf("project %q not found", name)
@@ -925,7 +929,9 @@ type liveMigration struct {
 		Cutover      *cutoverView      `json:"cutover"`
 		SchemaChange *schemaChangeView `json:"schema_change"`
 		Retention    *struct {
-			RetainedBytes int64 `json:"retained_bytes"`
+			RetainedBytes int64    `json:"retained_bytes"`
+			WindowSeconds *float64 `json:"window_seconds"`
+			LeftSeconds   *float64 `json:"left_seconds"`
 		} `json:"retention"`
 		Warnings []string `json:"warnings"`
 	} `json:"live"`
@@ -1040,8 +1046,10 @@ func liveLine(m *liveMigration) string {
 		behind = fmt.Sprintf("%.1fs", *l.BehindSeconds)
 	}
 	line += fmt.Sprintf("  Lag: %s changes, %s, %s behind the source", fmtInt(int64(l.LagChanges)), secs, behind)
-	if l.Retention != nil {
-		line += fmt.Sprintf("  WAL held: %s", fmtBytes(l.Retention.RetainedBytes))
+	if r := l.Retention; r != nil && r.WindowSeconds != nil && r.LeftSeconds != nil {
+		line += fmt.Sprintf("  Oplog: %s, %s left", fmtDuration(*r.WindowSeconds), fmtDuration(*r.LeftSeconds))
+	} else if r != nil {
+		line += fmt.Sprintf("  WAL held: %s", fmtBytes(r.RetainedBytes))
 	}
 	if l.Apply != nil {
 		line += fmt.Sprintf("  Applied: %s", fmtInt(l.Apply.ChangesApplied))

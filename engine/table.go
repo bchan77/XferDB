@@ -15,8 +15,9 @@ import (
 const defaultBatchSize = 1000
 
 // transferTable is the dispatcher: by hash ranges for a hash-sharded
-// YugabyteDB table, by key for a live snapshot, otherwise sequential for
-// SegmentWorkers<=1 and parallel above.
+// YugabyteDB table, by key for a live snapshot, by the source's own key
+// ranges for a source that splits tables (MongoDB), otherwise sequential
+// for SegmentWorkers<=1 and parallel above.
 func (e *Engine) transferTable(ctx context.Context, sourceSchema adapters.TableSchema) error {
 	// A hash-sharded YugabyteDB table: by hash-code ranges, in parallel
 	// (hashrange.go), for a live snapshot as for any other.
@@ -26,14 +27,16 @@ func (e *Engine) transferTable(ctx context.Context, sourceSchema adapters.TableS
 	if e.live != nil {
 		return e.transferTableKeyset(ctx, sourceSchema)
 	}
+	// A source that cuts tables into key ranges itself (MongoDB):
+	// segments.go.
+	if ss := e.segmentSplitter(ctx, sourceSchema.Name); ss != nil {
+		return e.transferTableSegments(ctx, sourceSchema, ss)
+	}
 	cfg := e.project.TransferConfig
 	bw := cfg.SegmentWorkers
 	if bw <= 1 {
 		// Use pipelined mode if enabled (overlaps read/write for better throughput).
-		if cfg.AsyncPipeline {
-			return e.transferTablePipelined(ctx, sourceSchema)
-		}
-		return e.transferTableSequential(ctx, sourceSchema)
+		return e.transferOneReader(ctx, sourceSchema)
 	}
 
 	// Prefer PK-range splitting unless user opted into offset mode.

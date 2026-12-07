@@ -24,6 +24,13 @@ import (
 // LogMiner privileges LiveChecks lists, on a database in ARCHIVELOG mode
 // with primary key supplemental logging. On 21c, which mines archived logs
 // only, set archive_lag_target (30s will do) or this waits for a log switch.
+// liveConfig is the stream's source config: with XFERDB_TEST_ORACLE_MINING
+// set (an oracle:// DSN to CDB$ROOT as a common user with the privileges
+// rootPrivilegesFix lists), it mines from the root container (#196).
+func liveConfig(dsn string) adapters.ConnectionConfig {
+	return adapters.ConnectionConfig{Type: "oracle", DSN: dsn, MiningDSN: os.Getenv("XFERDB_TEST_ORACLE_MINING")}
+}
+
 func TestChangeStream(t *testing.T) {
 	dsn := os.Getenv("XFERDB_TEST_ORACLE_LIVE")
 	if dsn == "" {
@@ -59,7 +66,7 @@ func TestChangeStream(t *testing.T) {
 	// two updates below would arrive with the same values.
 	time.Sleep(15 * time.Second)
 
-	cs, err := NewChangeSource(ctx, adapters.ConnectionConfig{Type: "oracle", DSN: dsn}, "test")
+	cs, err := NewChangeSource(ctx, liveConfig(dsn), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +209,7 @@ func TestChangeStream(t *testing.T) {
 	}
 	// Restarting from the last position sends nothing again.
 	restart := func(from cdc.Position, wait time.Duration) ([]cdc.Change, error) {
-		cs2, err := NewChangeSource(ctx, adapters.ConnectionConfig{Type: "oracle", DSN: dsn}, "test")
+		cs2, err := NewChangeSource(ctx, liveConfig(dsn), "test")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -313,7 +320,7 @@ func TestChangeStreamUnsupported(t *testing.T) {
 	time.Sleep(15 * time.Second)                                           // ORA-01466 just after the CREATE
 
 	src := &Source{}
-	if err := src.Connect(ctx, adapters.ConnectionConfig{Type: "oracle", DSN: dsn}); err != nil {
+	if err := src.Connect(ctx, liveConfig(dsn)); err != nil {
 		t.Fatal(err)
 	}
 	defer src.Close()
@@ -329,7 +336,7 @@ func TestChangeStreamUnsupported(t *testing.T) {
 		}
 	}
 
-	cs, err := NewChangeSource(ctx, adapters.ConnectionConfig{Type: "oracle", DSN: dsn}, "test")
+	cs, err := NewChangeSource(ctx, liveConfig(dsn), "test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,6 +379,103 @@ func TestChangeStreamUnsupported(t *testing.T) {
 			return
 		case <-ctx.Done():
 			t.Fatal("timed out: the change was neither sent nor reported")
+		}
+	}
+}
+
+// TestChangeStreamRootContainer checks mining from CDB$ROOT (#196): the
+// stream mines through the mining connection, and keeps only its own PDB's
+// changes, though another PDB has a user and table of the same names and
+// changes them at the same time. XFERDB_TEST_ORACLE_LIVE and
+// XFERDB_TEST_ORACLE_MINING as for TestChangeStream, and
+// XFERDB_TEST_ORACLE_OTHER_PDB an oracle:// DSN to another PDB of the same
+// CDB, of a login that can create a table.
+func TestChangeStreamRootContainer(t *testing.T) {
+	dsn, other := os.Getenv("XFERDB_TEST_ORACLE_LIVE"), os.Getenv("XFERDB_TEST_ORACLE_OTHER_PDB")
+	if dsn == "" || os.Getenv("XFERDB_TEST_ORACLE_MINING") == "" || other == "" {
+		t.Skip("XFERDB_TEST_ORACLE_LIVE, XFERDB_TEST_ORACLE_MINING and XFERDB_TEST_ORACLE_OTHER_PDB not all set")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer cancel()
+	var dbs []*sql.DB
+	for _, d := range []string{dsn, other} {
+		db, err := sql.Open("oracle", d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		db.ExecContext(ctx, "DROP TABLE xl_twin PURGE") //nolint:errcheck // may not exist
+		if _, err := db.ExecContext(ctx, `CREATE TABLE xl_twin (id NUMBER(10) PRIMARY KEY, v VARCHAR2(20))`); err != nil {
+			t.Fatal(err)
+		}
+		dbs = append(dbs, db)
+	}
+	ours, theirs := dbs[0], dbs[1]
+	time.Sleep(15 * time.Second) // ORA-01466 right after CREATE
+
+	cs, err := NewChangeSource(ctx, liveConfig(dsn), "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	if cs.mining.root == nil || !cs.mining.addLogs || cs.mining.container == "" {
+		t.Fatalf("not mining from the root container: %+v", cs.mining)
+	}
+	cs.poll = 200 * time.Millisecond
+	if err := cs.SetTables([]string{"xl_twin"}); err != nil {
+		t.Fatal(err)
+	}
+	start, err := cs.Prepare(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(chan cdc.Change, 100)
+	errc := make(chan error, 1)
+	sctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() { errc <- cs.Stream(sctx, start, out) }()
+
+	// The other PDB's row first, then ours, interleaved transactions too.
+	for _, s := range []string{`INSERT INTO xl_twin VALUES (1, 'theirs')`, `COMMIT`, `INSERT INTO xl_twin VALUES (3, 'theirs')`} {
+		if _, err := theirs.ExecContext(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, s := range []string{`INSERT INTO xl_twin VALUES (2, 'ours')`, `COMMIT`} {
+		if _, err := ours.ExecContext(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := theirs.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ours.ExecContext(ctx, `UPDATE xl_twin SET v = 'ours-2' WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
+	var got []cdc.Change
+	for {
+		select {
+		case c := <-out:
+			if c.Op == cdc.OpSchema {
+				continue
+			}
+			got = append(got, c)
+			if c.After != nil && c.After["v"] == "theirs" {
+				t.Fatalf("the other PDB's change was streamed: %s", describe(got))
+			}
+			if c.After != nil && c.After["v"] == "ours-2" {
+				stop()
+				<-errc
+				if len(got) != 2 {
+					t.Fatalf("want our 2 changes, got:\n%s", describe(got))
+				}
+				t.Logf("mined in CDB$ROOT for %s:\n%s", cs.mining.container, describe(got))
+				return
+			}
+		case err := <-errc:
+			t.Fatalf("stream ended: %v; so far:\n%s", err, describe(got))
+		case <-ctx.Done():
+			t.Fatalf("timed out; so far:\n%s", describe(got))
 		}
 	}
 }

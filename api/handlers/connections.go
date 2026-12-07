@@ -45,7 +45,7 @@ func (h *ProjectsHandler) ListDatabases(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	cfg := body.Config
-	if !adapters.PostgresFamily(cfg.Type) && cfg.Type != "mysql" && cfg.Type != "mongodb" {
+	if !adapters.PostgresFamily(cfg.Type) && !adapters.MySQLFamily(cfg.Type) && cfg.Type != "mongodb" {
 		writeError(w, http.StatusBadRequest, "listing databases is supported for postgres, yugabyte, mysql and mongodb only")
 		return
 	}
@@ -188,7 +188,7 @@ func effectivePort(c adapters.ConnectionConfig) int {
 		return c.Port
 	}
 	switch c.Type {
-	case "mysql":
+	case adapters.TypeMySQL, adapters.TypeMariaDB:
 		return 3306
 	case adapters.TypeYugabyte:
 		return 5433
@@ -210,7 +210,7 @@ func onServer(ctx context.Context, cfg adapters.ConnectionConfig, fn func(adapte
 	cfg.DSN = ""
 	var candidates []string
 	switch {
-	case cfg.Type == "mysql":
+	case adapters.MySQLFamily(cfg.Type):
 		candidates = []string{""}
 	default:
 		candidates = []string{"postgres", "template1"}
@@ -295,7 +295,7 @@ func (h *ProjectsHandler) CreateTargetDatabase(w http.ResponseWriter, r *http.Re
 		return
 	}
 	cfg := p.TargetConfig
-	if !adapters.PostgresFamily(cfg.Type) && cfg.Type != "mysql" {
+	if !adapters.PostgresFamily(cfg.Type) && !adapters.MySQLFamily(cfg.Type) {
 		writeError(w, http.StatusBadRequest, "creating the target database is supported for postgres, yugabyte and mysql only")
 		return
 	}
@@ -326,7 +326,7 @@ func (h *ProjectsHandler) CreateDatabase(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	cfg := body.Config
-	if !adapters.PostgresFamily(cfg.Type) && cfg.Type != "mysql" {
+	if !adapters.PostgresFamily(cfg.Type) && !adapters.MySQLFamily(cfg.Type) {
 		writeError(w, http.StatusBadRequest, "creating a database is supported for postgres, yugabyte and mysql only")
 		return
 	}
