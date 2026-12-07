@@ -16,3 +16,17 @@ const (
 func PostgresFamily(adapterType string) bool {
 	return adapterType == TypePostgres || adapterType == TypeYugabyte
 }
+
+// TypeMySQL and TypeMariaDB are the adapter types that speak MySQL's SQL
+// and wire protocol. MariaDB runs the mysql adapter, which tells the two
+// apart by the server's version (it reports "-MariaDB") where they differ:
+// information_schema's defaults, JSON and its own types (#100).
+const (
+	TypeMySQL   = "mysql"
+	TypeMariaDB = "mariadb"
+)
+
+// MySQLFamily reports whether an adapter type is MySQL or MariaDB.
+func MySQLFamily(adapterType string) bool {
+	return adapterType == TypeMySQL || adapterType == TypeMariaDB
+}

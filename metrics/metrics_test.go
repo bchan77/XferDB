@@ -137,3 +137,28 @@ func TestGaugesFollowActiveMigration(t *testing.T) {
 		t.Errorf("active in_progress = %v (found %v), want 0", v, ok)
 	}
 }
+
+// A live stream from MongoDB reports its oplog window and the time left in
+// seconds; one from PostgreSQL, WAL held in bytes (#186).
+func TestLiveRetentionGauges(t *testing.T) {
+	m := New()
+	window, left, held := 3600.0, 900.0, int64(1<<20)
+	m.SetLive(func() map[string]LiveStream {
+		return map[string]LiveStream{
+			"mongo": {Phase: "streaming", RetainedSeconds: &window, LeftSeconds: &left},
+			"pg":    {Phase: "streaming", RetainedBytes: &held},
+		}
+	})
+	if v, ok := gauge(t, m, "xferdb_cdc_source_retained_seconds", map[string]string{"migration": "mongo"}); !ok || v != window {
+		t.Errorf("retained seconds = %v (found %v), want %v", v, ok, window)
+	}
+	if v, ok := gauge(t, m, "xferdb_cdc_retention_left_seconds", map[string]string{"migration": "mongo"}); !ok || v != left {
+		t.Errorf("left seconds = %v (found %v), want %v", v, ok, left)
+	}
+	if _, ok := gauge(t, m, "xferdb_cdc_source_retained_bytes", map[string]string{"migration": "mongo"}); ok {
+		t.Error("WAL bytes exported for a MongoDB stream")
+	}
+	if _, ok := gauge(t, m, "xferdb_cdc_retention_left_seconds", map[string]string{"migration": "pg"}); ok {
+		t.Error("time left exported for a PostgreSQL stream")
+	}
+}

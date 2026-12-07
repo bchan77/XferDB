@@ -107,7 +107,9 @@ func (s *ChangeSource) SetPlan(plan []state.SchemaPlanRow) error {
 		if row.IsPK {
 			s.keyCols[c] = append(s.keyCols[c], row.PgColumn)
 		}
-		if row.Strategy != "skip" && row.Strategy != "flatten" {
+	}
+	for c, rows := range s.plan {
+		for _, row := range columnRows(rows) {
 			s.columns[c] = append(s.columns[c], row.PgColumn)
 		}
 	}
@@ -682,20 +684,55 @@ func (s *ChangeSource) RetentionAt(ctx context.Context, resume cdc.Position) (cd
 	if topo == topoSharded {
 		return s.probeRetention(ctx, p)
 	}
-	oldest, ok, err := oldestOplog(ctx, s.client)
+	oldest, newest, ok, err := oplogRange(ctx, s.client)
 	if err != nil || !ok {
 		return cdc.Retention{}, err
 	}
 	ret := cdc.Retention{State: "oplog from " + time.Unix(int64(oldest.T), 0).UTC().Format(time.RFC3339)}
 	if p.less(position{T: oldest.T, I: oldest.I}) {
 		ret.Lost = true
+		return ret, nil
 	}
+	// The oplog drops its oldest entries as fast as it is written: at the
+	// current rate, the resume point leaves it in about (resume - oldest).
+	window := float64(newest.T) - float64(oldest.T)
+	left := float64(p.T) - float64(oldest.T)
+	ret.WindowSeconds, ret.LeftSeconds = &window, &left
 	return ret, nil
 }
 
 // probeInterval is how often RetentionAt opens a stream to see whether a
 // sharded cluster still has the changes from a resume point.
 const probeInterval = time.Minute
+
+// probeAwait is how long a probe's read waits. mongos answers a getMore
+// with an empty batch once its await runs out, before the shards' replies
+// arrive if it is too short, so a shard's ChangeStreamHistoryLost would go
+// unseen (#243).
+const probeAwait = time.Second
+
+// probeStream opens a change stream on db with opts and reads until a
+// getMore has answered: the aggregate's own first batch is empty through
+// mongos, and only a getMore carries a shard's ChangeStreamHistoryLost
+// (#243). It returns the stream's error, nil when it could read.
+func probeStream(ctx context.Context, db *mongo.Database, opts *options.ChangeStreamOptionsBuilder) error {
+	cs, err := db.Watch(ctx, mongo.Pipeline{}, opts)
+	if err != nil {
+		return err
+	}
+	defer cs.Close(context.Background()) //nolint:errcheck
+	// The first TryNext returns the aggregate's batch; the second is a
+	// getMore, which waits up to probeAwait for every shard.
+	for i := 0; i < 2; i++ {
+		if cs.TryNext(ctx) {
+			return nil
+		}
+		if err := cs.Err(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // probeRetention opens a change stream at p and reads once: one that needs
 // changes a shard's oplog no longer has fails at once.
@@ -707,20 +744,14 @@ func (s *ChangeSource) probeRetention(ctx context.Context, p position) (cdc.Rete
 		return ret, nil
 	}
 	s.mu.Unlock()
-	opts := options.ChangeStream().SetMaxAwaitTime(time.Millisecond)
+	opts := options.ChangeStream().SetMaxAwaitTime(probeAwait)
 	if p.Token != "" {
 		opts.SetResumeAfter(bson.D{{Key: "_data", Value: p.Token}})
 	} else {
 		opts.SetStartAtOperationTime(&bson.Timestamp{T: p.T, I: p.I})
 	}
 	ret := cdc.Retention{}
-	cs, err := s.client.Database(s.database).Watch(ctx, mongo.Pipeline{}, opts)
-	if err == nil {
-		cs.TryNext(ctx)
-		err = cs.Err()
-		cs.Close(context.Background()) //nolint:errcheck
-	}
-	if err != nil {
+	if err := probeStream(ctx, s.client.Database(s.database), opts); err != nil {
 		if !historyLost(err) {
 			return cdc.Retention{}, fmt.Errorf("open a change stream at %s: %w", p.encode(), err)
 		}
