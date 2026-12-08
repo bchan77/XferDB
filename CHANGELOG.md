@@ -173,6 +173,24 @@ All notable changes to XferDB are documented here.
   in a plain table per partition. Partitions are no longer listed as tables of their own (the
   root reads all their rows), the root's size is its partitions', and a live migration publishes
   their changes under the root's name (`publish_via_partition_root`, PostgreSQL 13+).
+- **PostgreSQL: tables keyed by `GENERATED ALWAYS AS IDENTITY` migrate** (#306). With pg_dump's
+  schema the target column is `ALWAYS`, as on the source, and every batch was refused
+  (`cannot insert a non-DEFAULT value into column "id"`). Inserts now say
+  `OVERRIDING SYSTEM VALUE`, so the source's keys are kept. A live migration's applied update no
+  longer sets key columns to the value they already have, which such a column also refused.
+- **PostgreSQL: tables with generated columns migrate** (#305). A table with a
+  `GENERATED ALWAYS AS (...) STORED` column failed on a PostgreSQL target: with pg_dump's schema
+  every batch was refused (`cannot insert a non-DEFAULT value into column "total"`, or with
+  `--bulk-copy` `column "total" is a generated column`), and when XferDB made the schema the
+  expression became a DEFAULT (`cannot use column reference in DEFAULT expression`). Such columns
+  are now created as generated columns and left out of the writes, so the target computes them.
+  MySQL and SQLite targets get a plain column holding the copied values, as before.
+- **PostgreSQL to PostgreSQL: columns of user-defined types migrate** (#304). When XferDB made
+  the target schema itself (no pg_dump on the server's host, or a project with exclusions,
+  transforms or renames), a column whose type is a domain, enum, composite or range failed
+  CREATE TABLE with `type "core.country_code" does not exist`. Those types (and the types they
+  use) are now created on the target first, with a domain's default, NOT NULL and checks; ones
+  the target already has are kept.
 - **PostgreSQL to PostgreSQL: columns that default to a standalone sequence migrate** (#301). A
   default such as `nextval('audit.change_log_seq')` on a sequence the column doesn't own (not
   serial, not identity) failed CREATE TABLE with `relation "audit.change_log_seq" does not exist`

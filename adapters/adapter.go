@@ -179,6 +179,13 @@ type ColumnDef struct {
 	// its own kind where it can, so the application's inserts still get a
 	// key after the switch-over; DefaultValue is empty for such a column.
 	Identity bool `json:"identity,omitempty"`
+	// Generated is the PostgreSQL expression of a stored generated column
+	// (GENERATED ALWAYS AS (expr) STORED, #305), set by the postgres
+	// family. A postgres-family target creates the column the same way and
+	// never writes it (the database computes it, and refuses a value);
+	// other targets get a plain column holding the copied values.
+	// DefaultValue is empty for such a column.
+	Generated string `json:"generated,omitempty"`
 }
 
 // IndexDef describes an index on a table (excluding the primary key index).
