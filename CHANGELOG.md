@@ -166,6 +166,13 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL: tables with generated columns migrate** (#305). A table with a
+  `GENERATED ALWAYS AS (...) STORED` column failed on a PostgreSQL target: with pg_dump's schema
+  every batch was refused (`cannot insert a non-DEFAULT value into column "total"`, or with
+  `--bulk-copy` `column "total" is a generated column`), and when XferDB made the schema the
+  expression became a DEFAULT (`cannot use column reference in DEFAULT expression`). Such columns
+  are now created as generated columns and left out of the writes, so the target computes them.
+  MySQL and SQLite targets get a plain column holding the copied values, as before.
 - **PostgreSQL to PostgreSQL: columns that default to a standalone sequence migrate** (#301). A
   default such as `nextval('audit.change_log_seq')` on a sequence the column doesn't own (not
   serial, not identity) failed CREATE TABLE with `relation "audit.change_log_seq" does not exist`

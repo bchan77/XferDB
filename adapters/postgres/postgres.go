@@ -264,7 +264,10 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 			pg_catalog.format_type(a.atttypid, a.atttypmod),
 			CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,
 			pg_catalog.pg_get_expr(d.adbin, d.adrelid),
-			pg_catalog.pg_get_serial_sequence(format('%I.%I', `+schemaExpr(2)+`, $1::text), a.attname) IS NOT NULL
+			pg_catalog.pg_get_serial_sequence(format('%I.%I', `+schemaExpr(2)+`, $1::text), a.attname) IS NOT NULL,
+			-- attgenerated is PostgreSQL 12+ (YugabyteDB 2.x is 11): read
+			-- through to_jsonb, NULL where the column doesn't exist.
+			COALESCE(to_jsonb(a) ->> 'attgenerated', '') = 's'
 		FROM pg_catalog.pg_attribute a
 		LEFT JOIN pg_catalog.pg_attrdef d
 			ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -280,13 +283,14 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 	schema := &adapters.TableSchema{Name: name}
 	for colRows.Next() {
 		var (
-			name     string
-			dataType string
-			nullable string
-			dfltVal  sql.NullString
-			identity bool
+			name      string
+			dataType  string
+			nullable  string
+			dfltVal   sql.NullString
+			identity  bool
+			generated bool
 		)
-		if err := colRows.Scan(&name, &dataType, &nullable, &dfltVal, &identity); err != nil {
+		if err := colRows.Scan(&name, &dataType, &nullable, &dfltVal, &identity, &generated); err != nil {
 			return nil, err
 		}
 		col := adapters.ColumnDef{
@@ -299,7 +303,11 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 			// its default isn't passed on (#194).
 			Identity: identity,
 		}
-		if dfltVal.Valid && !identity {
+		if generated && dfltVal.Valid {
+			// pg_attrdef holds a generated column's expression, not a
+			// default (#305).
+			col.Generated = dfltVal.String
+		} else if dfltVal.Valid && !identity {
 			col.DefaultValue = &dfltVal.String
 			col.DefaultDialect = adapters.DialectPostgres
 		}
