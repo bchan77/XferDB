@@ -162,6 +162,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **A MongoDB collection copied by several workers now applies the reshape rules** (#296). With
+  `--segment-workers` above 1, the `_id`-range copy wrote documents as they were read: masking
+  rules weren't applied (a masked column reached the target in clear text), excluded columns were
+  copied, and table and column renames were ignored. It now writes through the same path as every
+  other copy.
 - **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
   pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
   table copied again were inserted a second time, and the resumed run then failed building the key

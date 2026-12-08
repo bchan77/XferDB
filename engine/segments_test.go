@@ -202,3 +202,89 @@ func TestParseSegCheckpoint(t *testing.T) {
 		}
 	}
 }
+
+// recTarget keeps every record written, by the table it was written to.
+type recTarget struct {
+	devNullTarget
+	mu   sync.Mutex
+	rows map[string][]map[string]interface{}
+}
+
+func (t *recTarget) WriteBatch(_ context.Context, table string, b *adapters.Batch) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.rows == nil {
+		t.rows = map[string][]map[string]interface{}{}
+	}
+	t.rows[table] = append(t.rows[table], b.Records...)
+	return nil
+}
+
+// emailSource is segSource with an email and a note in every row.
+type emailSource struct{ segSource }
+
+func (s *emailSource) ReadBatch(ctx context.Context, table string, opts adapters.BatchOptions) (*adapters.Batch, error) {
+	b, err := s.segSource.ReadBatch(ctx, table, opts)
+	if b != nil {
+		for _, r := range b.Records {
+			r["email"] = fmt.Sprintf("user%d@example.com", r["id"])
+			r["note"] = "secret"
+		}
+	}
+	return b, err
+}
+
+// A table copied by ranges goes through the same write rules as every
+// other copy path (#296): excluded columns left out, transforms applied, table
+// and columns renamed. Before, the range copy wrote the source's rows as
+// they were, so a masked column reached the target in clear text.
+func TestSegmentCopyWriteRules(t *testing.T) {
+	src := &emailSource{segSource{n: 2000, width: 500}}
+	tgt := &recTarget{}
+	eng, _, cleanup := newTestEngine(t, src, tgt)
+	defer cleanup()
+	eng.project.TransferConfig.BatchSize = 100
+	eng.project.TransferConfig.SegmentWorkers = 4
+	ctx := context.Background()
+
+	sha, err := adapters.ParseTransform("sha256")
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := adapters.TableSchema{Name: "events", Columns: []adapters.ColumnDef{
+		{Name: "id", Type: "integer", PrimaryKey: true}, {Name: "email", Type: "text"}, {Name: "note", Type: "text"},
+	}}
+	eng.excluded = map[string]map[string]bool{"events": {"note": true}}
+	eng.transforms = map[string]map[string]adapters.Transform{"events": {"email": sha}}
+	eng.renames, err = adapters.NewRenames(map[string]string{"events": "audit"},
+		map[string]map[string]string{"events": {"email": "email_hash"}}, []adapters.TableSchema{schema})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := eng.transferTable(ctx, schema); err != nil {
+		t.Fatal(err)
+	}
+	if len(src.reads) == 0 {
+		t.Fatal("not copied by ranges")
+	}
+	if n := len(tgt.rows["events"]); n != 0 {
+		t.Fatalf("%d rows written under the source's table name", n)
+	}
+	rows := tgt.rows["audit"]
+	if len(rows) != 2000 {
+		t.Fatalf("%d rows written to audit, want 2000", len(rows))
+	}
+	for _, r := range rows {
+		if _, ok := r["note"]; ok {
+			t.Fatalf("excluded column written: %v", r)
+		}
+		if _, ok := r["email"]; ok {
+			t.Fatalf("column written under its source name: %v", r)
+		}
+		h, _ := r["email_hash"].(string)
+		if len(h) != 64 || strings.Contains(h, "@") {
+			t.Fatalf("email not masked: %v", r)
+		}
+	}
+}
