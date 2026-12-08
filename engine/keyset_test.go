@@ -39,8 +39,8 @@ func (s *keysetSource) ReadBatch(_ context.Context, _ string, opts adapters.Batc
 }
 
 func (s *keysetSource) Connect(_ context.Context, _ adapters.ConnectionConfig) error { return nil }
-func (s *keysetSource) Close() error                                                   { return nil }
-func (s *keysetSource) Ping(_ context.Context) error                                   { return nil }
+func (s *keysetSource) Close() error                                                 { return nil }
+func (s *keysetSource) Ping(_ context.Context) error                                 { return nil }
 func (s *keysetSource) ListTables(_ context.Context) ([]adapters.TableSchema, error) {
 	return nil, nil
 }
@@ -86,8 +86,8 @@ func (s *offsetSource) ReadBatch(_ context.Context, _ string, opts adapters.Batc
 }
 
 func (s *offsetSource) Connect(_ context.Context, _ adapters.ConnectionConfig) error { return nil }
-func (s *offsetSource) Close() error                                                   { return nil }
-func (s *offsetSource) Ping(_ context.Context) error                                   { return nil }
+func (s *offsetSource) Close() error                                                 { return nil }
+func (s *offsetSource) Ping(_ context.Context) error                                 { return nil }
 func (s *offsetSource) ListTables(_ context.Context) ([]adapters.TableSchema, error) {
 	return nil, nil
 }
@@ -115,17 +115,17 @@ func (t *devNullTarget) WriteBatch(_ context.Context, _ string, _ *adapters.Batc
 	return nil
 }
 func (t *devNullTarget) Connect(_ context.Context, _ adapters.ConnectionConfig) error { return nil }
-func (t *devNullTarget) Close() error                                                   { return nil }
-func (t *devNullTarget) Ping(_ context.Context) error                                   { return nil }
+func (t *devNullTarget) Close() error                                                 { return nil }
+func (t *devNullTarget) Ping(_ context.Context) error                                 { return nil }
 func (t *devNullTarget) ListTables(_ context.Context) ([]adapters.TableSchema, error) {
 	return nil, nil
 }
 func (t *devNullTarget) GetSchema(_ context.Context, _ string) (*adapters.TableSchema, error) {
 	return nil, nil
 }
-func (t *devNullTarget) CreateTable(_ context.Context, _ *adapters.TableSchema) error  { return nil }
-func (t *devNullTarget) DropTable(_ context.Context, _ string) error                   { return nil }
-func (t *devNullTarget) TruncateTable(_ context.Context, _ string) error               { return nil }
+func (t *devNullTarget) CreateTable(_ context.Context, _ *adapters.TableSchema) error { return nil }
+func (t *devNullTarget) DropTable(_ context.Context, _ string) error                  { return nil }
+func (t *devNullTarget) TruncateTable(_ context.Context, _ string) error              { return nil }
 func (t *devNullTarget) AlterTable(_ context.Context, _ string, _ []adapters.SchemaChange) error {
 	return nil
 }
@@ -160,10 +160,10 @@ func newTestEngine(t *testing.T, src adapters.SourceAdapter, tgt adapters.Target
 
 	ctx := context.Background()
 	proj := &adapters.Project{
-		ID:   "test-proj",
-		Name: "test",
-		SourceConfig: adapters.ConnectionConfig{Type: "mock"},
-		TargetConfig: adapters.ConnectionConfig{Type: "mock"},
+		ID:             "test-proj",
+		Name:           "test",
+		SourceConfig:   adapters.ConnectionConfig{Type: "mock"},
+		TargetConfig:   adapters.ConnectionConfig{Type: "mock"},
 		TransferConfig: adapters.TransferConfig{BatchSize: 1},
 	}
 	if err := db.CreateProject(ctx, proj); err != nil {

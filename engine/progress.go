@@ -12,17 +12,17 @@ import (
 type EventKind string
 
 const (
-	EventMigrationStart  EventKind = "migration_start" // emitted once with all table names
-	EventTableCounting   EventKind = "table_counting"  // table picked up by worker; counting rows
-	EventTableStart      EventKind = "table_start"     // row count done; data transfer starting
-	EventBatch           EventKind = "batch"
-	EventTableDone       EventKind = "table_done"
-	EventTableFailed     EventKind = "table_failed"    // table failed; migration continues
-	EventTableCancelled  EventKind = "table_cancelled" // table's transfer stopped because the migration was cancelled
-	EventComplete        EventKind = "complete"
+	EventMigrationStart EventKind = "migration_start" // emitted once with all table names
+	EventTableCounting  EventKind = "table_counting"  // table picked up by worker; counting rows
+	EventTableStart     EventKind = "table_start"     // row count done; data transfer starting
+	EventBatch          EventKind = "batch"
+	EventTableDone      EventKind = "table_done"
+	EventTableFailed    EventKind = "table_failed"    // table failed; migration continues
+	EventTableCancelled EventKind = "table_cancelled" // table's transfer stopped because the migration was cancelled
+	EventComplete       EventKind = "complete"
 	// EventSnapshotDone ends a live migration's snapshot run (#102): the
 	// rows are copied and the stream carries the migration on.
-	EventSnapshotDone EventKind = "snapshot_done"
+	EventSnapshotDone    EventKind = "snapshot_done"
 	EventError           EventKind = "error"
 	EventCancelled       EventKind = "cancelled" // migration stopped by explicit user cancel/delete, not a real failure
 	EventPaused          EventKind = "paused"
@@ -50,9 +50,9 @@ type ProgressEvent struct {
 	MigrationID     string
 	Kind            EventKind
 	TableName       string
-	TableNames      []string                  // set only for EventMigrationStart
-	TableCounts     map[string]int64          // set only for EventMigrationStart: table → row count
-	TableSchemas    []adapters.TableSchema    // set only for EventMigrationStart: full column info
+	TableNames      []string               // set only for EventMigrationStart
+	TableCounts     map[string]int64       // set only for EventMigrationStart: table → row count
+	TableSchemas    []adapters.TableSchema // set only for EventMigrationStart: full column info
 	RowsTransferred int64
 	RowsTotal       int64
 	Timestamp       time.Time

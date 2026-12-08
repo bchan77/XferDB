@@ -201,12 +201,12 @@ func (e *Engine) transferTableSequential(ctx context.Context, sourceSchema adapt
 
 // pipelineBatch holds a batch plus timing info for the pipelined transfer.
 type pipelineBatch struct {
-	batch    *adapters.Batch
-	readDur  time.Duration
-	lastKey  string // resume token for keyset mode
-	offset   int    // for offset mode
-	batchID  int
-	readErr  error // non-nil signals reader error
+	batch   *adapters.Batch
+	readDur time.Duration
+	lastKey string // resume token for keyset mode
+	offset  int    // for offset mode
+	batchID int
+	readErr error // non-nil signals reader error
 }
 
 // transferTablePipelined overlaps reading and writing for better throughput.

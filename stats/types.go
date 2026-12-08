@@ -12,20 +12,20 @@ type MigrationConfig struct {
 
 // StatsSnapshot is a point-in-time view of a migration's progress.
 type StatsSnapshot struct {
-	MigrationID    string
-	ProjectID      string
-	Phase          string
-	StartedAt      time.Time
-	ElapsedSeconds float64
-	Config         MigrationConfig
-	Tables         TableStats
-	TableDetails   []TableDetail
-	Rows           RowStats
+	MigrationID      string
+	ProjectID        string
+	Phase            string
+	StartedAt        time.Time
+	ElapsedSeconds   float64
+	Config           MigrationConfig
+	Tables           TableStats
+	TableDetails     []TableDetail
+	Rows             RowStats
 	CurrentTable     string
 	ETASeconds       float64
 	PostSchemaStatus string // last post-schema item being built (index/constraint name)
 	Errors           []string
-	Resource       *ResourceStats `json:"resource,omitempty"`
+	Resource         *ResourceStats `json:"resource,omitempty"`
 }
 
 // TableStats counts tables by state.

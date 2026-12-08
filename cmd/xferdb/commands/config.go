@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/spf13/cobra"
 	"gitea.homelab.local/nextdevops/XferDB/config"
+	"github.com/spf13/cobra"
 )
 
 var configCmd = &cobra.Command{

@@ -13,8 +13,8 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/spf13/cobra"
 	"gitea.homelab.local/nextdevops/XferDB/validate"
+	"github.com/spf13/cobra"
 )
 
 var validateCmd = &cobra.Command{

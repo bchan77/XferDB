@@ -6,9 +6,9 @@ import (
 
 // AIAnnotation is one field-level recommendation returned by an AI provider.
 type AIAnnotation struct {
-	FieldName  string      `json:"field_name"`
+	FieldName   string      `json:"field_name"`
 	Recommended FieldOption `json:"recommended"`
-	Reasoning  string      `json:"reasoning"`
+	Reasoning   string      `json:"reasoning"`
 }
 
 // AIAnnotator analyses an InferredSchema and returns per-field annotations.
