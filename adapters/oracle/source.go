@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Source implements adapters.SourceAdapter for Oracle. It reads the tables
@@ -625,7 +626,7 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 	}
 	batch := &adapters.Batch{Records: records, Size: len(records)}
 	if opts.PKCol != "" && len(records) > 0 {
-		batch.LastPK = pkInt64(records[len(records)-1][opts.PKCol])
+		batch.LastPK = adapters.PKInt64(records[len(records)-1][opts.PKCol])
 	}
 	return batch, nil
 }
@@ -787,7 +788,7 @@ func (s *Source) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	}
 	if size.Valid {
 		info.SizeBytes = size.Int64
-		info.SizeHuman = humanSize(size.Int64)
+		info.SizeHuman = units.Bytes(size.Int64)
 	}
 	var proto string
 	if err := s.db.QueryRowContext(ctx, `SELECT SYS_CONTEXT('USERENV', 'NETWORK_PROTOCOL') FROM dual`).Scan(&proto); err == nil {

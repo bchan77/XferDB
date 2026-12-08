@@ -7,8 +7,9 @@ import (
 	"strconv"
 	"strings"
 
-	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	_ "github.com/mattn/go-sqlite3"
+
+	"gitea.homelab.local/nextdevops/XferDB/adapters"
 )
 
 // quote returns a safely double-quoted SQL identifier.
@@ -319,28 +320,6 @@ func getIndexes(ctx context.Context, db queryer, table string) ([]adapters.Index
 		result = append(result, adapters.IndexDef{Name: name, Columns: cols, Unique: m.unique})
 	}
 	return result, nil
-}
-
-// humanSize formats bytes as a human-readable string.
-func humanSize(bytes int64) string {
-	const (
-		KB = 1024
-		MB = KB * 1024
-		GB = MB * 1024
-		TB = GB * 1024
-	)
-	switch {
-	case bytes >= TB:
-		return fmt.Sprintf("%.1f TB", float64(bytes)/TB)
-	case bytes >= GB:
-		return fmt.Sprintf("%.1f GB", float64(bytes)/GB)
-	case bytes >= MB:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/MB)
-	case bytes >= KB:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/KB)
-	default:
-		return fmt.Sprintf("%d B", bytes)
-	}
 }
 
 // getForeignKeys returns foreign key constraints for a table.

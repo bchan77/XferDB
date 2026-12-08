@@ -9,8 +9,10 @@ import (
 	"strings"
 	"sync"
 
-	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"github.com/lib/pq"
+
+	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Target implements adapters.TargetAdapter for PostgreSQL.
@@ -590,7 +592,7 @@ func (t *Target) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	var sizeBytes int64
 	if err := t.db.QueryRowContext(ctx, `SELECT pg_database_size(current_database())`).Scan(&sizeBytes); err == nil {
 		info.SizeBytes = sizeBytes
-		info.SizeHuman = humanSize(sizeBytes)
+		info.SizeHuman = units.Bytes(sizeBytes)
 	}
 
 	// Check SSL status

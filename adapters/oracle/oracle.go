@@ -18,8 +18,9 @@ import (
 	"strconv"
 	"strings"
 
-	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	_ "github.com/sijms/go-ora/v2" // registers the "oracle" database/sql driver
+
+	"gitea.homelab.local/nextdevops/XferDB/adapters"
 )
 
 const defaultPort = 1521
@@ -341,32 +342,4 @@ func defaultSQL(def string, identity bool) (string, bool) {
 		return "", false
 	}
 	return d, true
-}
-
-// pkInt64 reads an integer key value as ReadBatch returns it.
-func pkInt64(v interface{}) int64 {
-	switch x := v.(type) {
-	case int64:
-		return x
-	case string:
-		n, _ := strconv.ParseInt(x, 10, 64)
-		return n
-	case float64:
-		return int64(x)
-	}
-	return 0
-}
-
-// humanSize formats bytes as a human-readable string.
-func humanSize(bytes int64) string {
-	const unit = 1024
-	if bytes < unit {
-		return fmt.Sprintf("%d B", bytes)
-	}
-	div, exp := int64(unit), 0
-	for n := bytes / unit; n >= unit; n /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %cB", float64(bytes)/float64(div), "KMGTPE"[exp])
 }

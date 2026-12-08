@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Target implements adapters.TargetAdapter for SQLite.
@@ -452,7 +453,7 @@ func (t *Target) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	if err := t.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pageCount); err == nil {
 		if err := t.db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err == nil {
 			info.SizeBytes = pageCount * pageSize
-			info.SizeHuman = humanSize(info.SizeBytes)
+			info.SizeHuman = units.Bytes(info.SizeBytes)
 		}
 	}
 
