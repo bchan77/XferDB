@@ -2322,6 +2322,7 @@ function withReshapeEntry(map, table, value) {
 const transformRules = [
   ['', 'copy as is'],
   ['sha256', 'sha256 (mask)'],
+  ['sha512', 'sha512 (mask)'],
   ['null', 'null (blank)'],
   ['default', 'default: replace NULLs'],
   ['set', 'set: replace every value'],
@@ -2406,7 +2407,7 @@ async function renderReshape(area, project, tableName, locked) {
           </tbody>
         </table>
       </div>
-      <div class="hint">sha256 masks text as its hex SHA-256 (the same value always gives the same hash). Validation applies the same rules to the source before comparing.</div>
+      <div class="hint">sha256 and sha512 mask text as its hex SHA-256 (64 characters) or SHA-512 (128 characters); the same value always gives the same hash. Validation applies the same rules to the source before comparing.</div>
     </div>
     <div class="form-actions"><button type="button" class="btn primary" id="rsSaveBtn" ${dis}>Save reshaping</button></div>
     <div id="rsSaveArea"></div>

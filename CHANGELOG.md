@@ -5,6 +5,10 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **`sha512` masking rule** (#278). `--transform users.email=sha512`, `{"users": {"email": "sha512"}}` in
+  `transforms`, or *sha512 (mask)* in the Values tab's rule picker. It works like `sha256`, but the
+  output is the value's 128-character hex SHA-512, and a shorter `varchar(n)`/`char(n)` column is made
+  128 wide. It's text columns only, and validation applies it to the source before comparing.
 - **Reshape a table from the web UI** (#106). A table's page has a *Reshape on the way* card with
   three tabs:
   - **Rows**: the row filter (SQL, or a query document for MongoDB).

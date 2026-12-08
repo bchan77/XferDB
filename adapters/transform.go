@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/hex"
 	"fmt"
 	"regexp"
@@ -22,6 +23,7 @@ import (
 //	sha256        the lowercase hex SHA-256 of the value's text (NULL stays
 //	              NULL). Text columns only; one shorter than 64 characters
 //	              is made 64 wide on the target.
+//	sha512        the same with SHA-512: 128 hex characters (#278).
 //	null          every value becomes NULL. The column must be nullable.
 //	default:<v>   a NULL becomes <v>; other values are kept.
 //	set:<v>       every value, NULL included, becomes <v>.
@@ -34,12 +36,13 @@ import (
 
 // Transform is one column's rule.
 type Transform struct {
-	Kind  string // TransformSHA256, TransformNull, TransformDefault, TransformSet
+	Kind  string // TransformSHA256, TransformSHA512, TransformNull, TransformDefault, TransformSet
 	Value string // default: and set:'s value
 }
 
 const (
 	TransformSHA256  = "sha256"
+	TransformSHA512  = "sha512"
 	TransformNull    = "null"
 	TransformDefault = "default"
 	TransformSet     = "set"
@@ -60,7 +63,7 @@ func ParseTransform(rule string) (Transform, error) {
 	kind, value, hasValue := strings.Cut(r, ":")
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	switch kind {
-	case TransformSHA256, TransformNull:
+	case TransformSHA256, TransformSHA512, TransformNull:
 		if hasValue {
 			return Transform{}, fmt.Errorf("transform %q: %s takes no value", rule, kind)
 		}
@@ -71,7 +74,7 @@ func ParseTransform(rule string) (Transform, error) {
 		}
 		return Transform{Kind: kind, Value: value}, nil
 	}
-	return Transform{}, fmt.Errorf("transform %q: unknown rule; use sha256, null, default:<value> or set:<value>", rule)
+	return Transform{}, fmt.Errorf("transform %q: unknown rule; use sha256, sha512, null, default:<value> or set:<value>", rule)
 }
 
 // ParseTransformSpecs reads the CLI's --transform values, "table.column=rule"
@@ -147,7 +150,7 @@ func TransformColumnNames(cfg map[string]map[string]string, table string) []stri
 
 // TransformsFor returns table's rules from cfg, keyed by the columns' names
 // in schema. A rule that can't apply to its column is an error: no such
-// column, a primary key, sha256 on a column that isn't text, null on a NOT
+// column, a primary key, a hash on a column that isn't text, null on a NOT
 // NULL column, default or set on a column in a unique index.
 func TransformsFor(cfg map[string]map[string]string, schema TableSchema) (map[string]Transform, error) {
 	var out map[string]Transform
@@ -184,9 +187,9 @@ func (t Transform) fits(schema TableSchema, col ColumnDef) error {
 		return fmt.Errorf("a primary key column can't be transformed")
 	}
 	switch t.Kind {
-	case TransformSHA256:
+	case TransformSHA256, TransformSHA512:
 		if !isTextType(col.Type) {
-			return fmt.Errorf("sha256 needs a text column, not %s", col.Type)
+			return fmt.Errorf("%s needs a text column, not %s", t.Kind, col.Type)
 		}
 	case TransformNull:
 		if !col.Nullable {
@@ -219,25 +222,25 @@ func isTextType(typ string) bool {
 	return m != nil && textTypes[m[1]]
 }
 
-// sha256Width is the length of sha256's output.
-const sha256Width = 64
+// hashWidth is the length of each hash rule's hex output.
+var hashWidth = map[string]int{TransformSHA256: 64, TransformSHA512: 128}
 
-// widenForHash returns typ made wide enough for a sha256 value: a declared
-// length under 64 becomes 64.
-func widenForHash(typ string) string {
+// widenForHash returns typ made wide enough for a hash of width characters:
+// a declared length under width becomes width.
+func widenForHash(typ string, width int) string {
 	m := typeBase.FindStringSubmatchIndex(strings.ToLower(typ))
 	if m == nil || m[6] < 0 {
 		return typ
 	}
 	n, err := strconv.Atoi(typ[m[6]:m[7]])
-	if err != nil || n >= sha256Width {
+	if err != nil || n >= width {
 		return typ
 	}
-	return typ[:m[6]] + strconv.Itoa(sha256Width) + typ[m[7]:]
+	return typ[:m[6]] + strconv.Itoa(width) + typ[m[7]:]
 }
 
 // WithTransforms returns schema as the target is to make it once rules
-// apply: sha256 columns wide enough for a hash, and without the foreign keys
+// apply: hashed columns wide enough for the hash, and without the foreign keys
 // and CHECK constraints that use a transformed column. (Other tables' foreign
 // keys that reference one are dropped by WithoutReferencesTo.)
 func WithTransforms(schema TableSchema, rules map[string]Transform) TableSchema {
@@ -251,8 +254,8 @@ func WithTransforms(schema TableSchema, rules map[string]Transform) TableSchema 
 	out := schema
 	out.Columns = append([]ColumnDef(nil), schema.Columns...)
 	for i, c := range out.Columns {
-		if t, ok := rules[c.Name]; ok && t.Kind == TransformSHA256 {
-			out.Columns[i].Type = widenForHash(c.Type)
+		if t, ok := rules[c.Name]; ok && hashWidth[t.Kind] > 0 {
+			out.Columns[i].Type = widenForHash(c.Type, hashWidth[t.Kind])
 		}
 	}
 	out.ForeignKeys = nil
@@ -279,6 +282,12 @@ func (t Transform) Apply(v interface{}) interface{} {
 		}
 		sum := sha256.Sum256(valueBytes(v))
 		return hex.EncodeToString(sum[:])
+	case TransformSHA512:
+		if v == nil {
+			return nil
+		}
+		sum := sha512.Sum512(valueBytes(v))
+		return hex.EncodeToString(sum[:])
 	case TransformNull:
 		return nil
 	case TransformDefault:
@@ -292,7 +301,7 @@ func (t Transform) Apply(v interface{}) interface{} {
 	return v
 }
 
-// valueBytes is the text sha256 hashes: a string or []byte as it is, a
+// valueBytes is the text the hash rules hash: a string or []byte as it is, a
 // time in RFC 3339, anything else as fmt prints it.
 func valueBytes(v interface{}) []byte {
 	switch x := v.(type) {
