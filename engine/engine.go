@@ -374,6 +374,17 @@ func (e *Engine) Run(ctx context.Context) error {
 		// recreate_schema would drop them): only learn whether the first run
 		// used it, so post-schema takes the same path.
 		nativeSchema = !dataOnly && !cfg.Truncate && nativeSchemaFor(e.project, relationalPlan)
+		// pg_dump's tables get their primary keys in post-data, after the
+		// copy. A resumed table writes again the batches committed after
+		// its last checkpoint, and without a key its upsert has nothing to
+		// conflict with: they would land twice and the key could never be
+		// built (#288). Add the keys now; the target holds each row once so
+		// far, and post-data skips keys already there.
+		if nativeSchema {
+			if _, err := e.pgDumpPostData(ctx, e.project.SourceConfig, e.project.TargetConfig, isPrimaryKey); err != nil {
+				return e.fail(ctx, fmt.Errorf("primary keys before resuming the copy: %w", err))
+			}
+		}
 	}
 	if !dataOnly && !cfg.Truncate {
 		e.emit(ProgressEvent{Kind: EventSchemaPhase, Timestamp: time.Now()})

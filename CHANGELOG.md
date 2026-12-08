@@ -162,6 +162,23 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
+  pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
+  table copied again were inserted a second time, and the resumed run then failed building the key
+  (`could not create unique index ... (23505)`). A resume now adds the primary keys before it copies,
+  and the repeated rows replace themselves.
+- **`xferdb resume` waits for the validation it starts** (#281). Resuming a failed or cancelled
+  migration now follows the validation the server runs when the copy completes, as `xferdb migrate`
+  does: it prints each table's result and the summary, and exits non-zero if a table fails. Before,
+  it returned as soon as the copy finished, so a script got exit 0 with no result, and stopping the
+  server afterwards cut the validation off ("interrupted by server restart"). With the run's
+  validation set to `off` it doesn't wait. A validation from before the migration failed
+  (`per_table` mode) isn't mistaken for the new one.
+- **The CLI no longer waits forever on a server that died** (#280). `xferdb migrate`, `resume`,
+  `validate`, `cutover` and the live views kept retrying the server once a second, with no end. Now:
+  - **A server that stays unreachable:** they give up after 30 s, saying so, with exit 1.
+  - **A server that restarted:** it has no progress for the run and marks it failed, so they report
+    "migration … failed (interrupted by server restart)" and point at `xferdb resume`.
 - **A state path containing `?`, `#` or `%` opened the wrong file** (#274). The SQLite driver read a
   `?` in the path as the start of its options. These characters are now escaped.
 - **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture

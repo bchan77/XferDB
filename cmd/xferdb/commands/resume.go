@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"gitea.homelab.local/nextdevops/XferDB/validate"
 )
 
 // resumeCmd resumes the project's paused migration. A live migration paused
@@ -25,7 +27,9 @@ A failed or cancelled migration runs again under the same id and settings:
 tables it completed are skipped, the others continue from their last
 checkpoint, nothing on the target is dropped or truncated, and of the indexes
 and constraints created after the copy only those not yet created are run.
---table-workers may change how many tables are copied at once.
+--table-workers may change how many tables are copied at once. Like
+'xferdb migrate', it then waits for the validation the server runs (unless the
+run's validation is off) and exits non-zero if a table fails it.
 
 A live migration (beta) pauses by itself when a table's columns change on the
 source (a column added, dropped or retyped): every change before it is
@@ -56,12 +60,7 @@ shows the change and asks first, unless --yes is given.`,
 			if m.Mode == "live" {
 				return fmt.Errorf("live migration %s %s; its stream is gone, so it can't be resumed: start a new one", migrationID, m.Status)
 			}
-			workers, _ := cmd.Flags().GetInt("table-workers")
-			if err := patchMigration(migrationID, map[string]any{"action": "resume", "table_workers": workers}); err != nil {
-				return err
-			}
-			fmt.Printf("Resumed %s migration %s.\n", m.Status, migrationID)
-			return pollStats(migrationID)
+			return resumeEnded(cmd, migrationID, m.Status)
 		}
 		if m.Status != "paused" {
 			return fmt.Errorf("migration %s isn't paused, failed or cancelled (%s)", migrationID, m.Status)
@@ -95,12 +94,54 @@ func init() {
 }
 
 // patchMigrationAction pauses, resumes or cancels a migration.
+// resumeEnded resumes a failed or cancelled snapshot migration and, like
+// `xferdb migrate`, waits for the validation the server starts when it
+// completes, exiting non-zero if a table fails it (#281). Without the wait a
+// script got exit 0 with no result, and stopping the server afterwards cut
+// the validation off ("interrupted by server restart").
+func resumeEnded(cmd *cobra.Command, migrationID, status string) error {
+	// Validations from before it ended (per_table mode) aren't the one to
+	// wait for.
+	seen := map[string]bool{}
+	ids, _ := listValidationIDs(ServerAddr + "/api/v1/migrations/" + migrationID + "/validations")
+	for _, id := range ids {
+		seen[id] = true
+	}
+	workers, _ := cmd.Flags().GetInt("table-workers")
+	var resumed struct {
+		Validation string `json:"validation"` // the run's own setting
+	}
+	if err := patchMigrationInto(migrationID, map[string]any{"action": "resume", "table_workers": workers}, &resumed); err != nil {
+		return err
+	}
+	fmt.Printf("Resumed %s migration %s.\n", status, migrationID)
+	if err := pollStats(migrationID); err != nil {
+		printSummaryAfterRun(migrationID)
+		return err
+	}
+	if resumed.Validation == validate.ModeOff {
+		fmt.Println("Validation skipped (validation: off).")
+		printSummaryAfterRun(migrationID)
+		return nil
+	}
+	fmt.Println("\nWaiting for validation...")
+	verr := awaitValidationExcept(migrationID, seen)
+	printSummaryAfterRun(migrationID)
+	return verr
+}
+
 func patchMigrationAction(id, action string) error {
 	return patchMigration(id, map[string]any{"action": action})
 }
 
 // patchMigration sends PATCH /migrations/:id with fields.
 func patchMigration(id string, fields map[string]any) error {
+	return patchMigrationInto(id, fields, nil)
+}
+
+// patchMigrationInto is patchMigration, decoding the response into out when
+// it isn't nil.
+func patchMigrationInto(id string, fields map[string]any, out any) error {
 	action, _ := fields["action"].(string)
 	body, _ := json.Marshal(fields)
 	req, err := http.NewRequest(http.MethodPatch, ServerAddr+"/api/v1/migrations/"+id, bytes.NewReader(body))
@@ -114,11 +155,16 @@ func patchMigration(id string, fields map[string]any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		var out struct {
+		var e struct {
 			Error string `json:"error"`
 		}
-		json.NewDecoder(resp.Body).Decode(&out)
-		return fmt.Errorf("%s refused: %s %s", action, resp.Status, out.Error)
+		json.NewDecoder(resp.Body).Decode(&e)
+		return fmt.Errorf("%s refused: %s %s", action, resp.Status, e.Error)
+	}
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			return fmt.Errorf("%s: decode response: %w", action, err)
+		}
 	}
 	return nil
 }
