@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"gitea.homelab.local/nextdevops/XferDB/estimate"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 var estimateCmd = &cobra.Command{
@@ -96,7 +97,7 @@ func runEstimate(cmd *cobra.Command, _ []string) error {
 }
 
 func printEstimate(res *estimate.Result) {
-	size := fmtBytes(res.TotalBytes)
+	size := units.IEC(res.TotalBytes)
 	if res.BytesPartial {
 		size += " (some tables' size unknown)"
 	}
@@ -132,7 +133,7 @@ func printEstimate(res *estimate.Result) {
 			}
 			sz := "-"
 			if t.Bytes != nil {
-				sz = fmtBytes(*t.Bytes)
+				sz = units.IEC(*t.Bytes)
 			}
 			pk := "yes"
 			if !t.HasPrimaryKey {

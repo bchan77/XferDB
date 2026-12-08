@@ -3,6 +3,8 @@ package oracle
 import (
 	"context"
 	"fmt"
+
+	"gitea.homelab.local/nextdevops/XferDB/adapters"
 )
 
 // IdentityNext implements adapters.IdentitySource: for each identity
@@ -31,7 +33,7 @@ WHERE ic.owner = :1 AND ic.table_name = :2 AND sq.increment_by > 0`, s.owner, ot
 		}
 		for _, c := range cols {
 			if c.oracleName == col {
-				if n := pkInt64(next); n > 0 {
+				if n := adapters.PKInt64(next); n > 0 {
 					out[c.name] = n
 				}
 			}

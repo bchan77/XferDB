@@ -12,8 +12,10 @@ import (
 	"sync/atomic"
 	"time"
 
-	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"github.com/go-sql-driver/mysql"
+
+	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Target implements adapters.TargetAdapter for MySQL.
@@ -666,7 +668,7 @@ func (t *Target) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 			WHERE table_schema = ?`, info.Database).Scan(&sizeBytes)
 		if err == nil && sizeBytes.Valid {
 			info.SizeBytes = sizeBytes.Int64
-			info.SizeHuman = humanSize(sizeBytes.Int64)
+			info.SizeHuman = units.Bytes(sizeBytes.Int64)
 		}
 	}
 

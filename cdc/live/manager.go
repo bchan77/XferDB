@@ -38,6 +38,7 @@ import (
 	"gitea.homelab.local/nextdevops/XferDB/engine"
 	"gitea.homelab.local/nextdevops/XferDB/registry"
 	"gitea.homelab.local/nextdevops/XferDB/state"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Phases.
@@ -743,7 +744,7 @@ func (r *run) warnings(st Status) []string {
 		} else if down := time.Since(r.captureDown); down >= CaptureDownWarning {
 			w := fmt.Sprintf("Capture has been stopped for %s: the source keeps every change for this migration until it runs again", down.Round(time.Second))
 			if ret != nil && ret.WindowSeconds == nil {
-				w += fmt.Sprintf(" (%s of WAL so far)", fmtBytes(ret.RetainedBytes))
+				w += fmt.Sprintf(" (%s of WAL so far)", units.IEC(ret.RetainedBytes))
 			}
 			if r.project != nil && r.project.SourceConfig.Type == adapters.TypeYugabyte {
 				w += ", for as long as its tservers' cdc_intent_retention_ms (8 hours unless changed): after that the stream expires and the migration can't go on"
@@ -756,7 +757,7 @@ func (r *run) warnings(st Status) []string {
 	// The queue grows on the server's disk while apply is behind or paused
 	// (a schema change waiting to be accepted): capture never stops for it.
 	if free, size, ok := queueDiskFree(worker.QueueDir(r.dir)); ok && (free < size/10 || free < 1<<30) {
-		out = append(out, fmt.Sprintf("The server's disk holding this migration's change queue (%s now) has only %s free: once it fills, capture stops and the source keeps its WAL instead.", fmtBytes(st.QueueBytes), fmtBytes(free)))
+		out = append(out, fmt.Sprintf("The server's disk holding this migration's change queue (%s now) has only %s free: once it fills, capture stops and the source keeps its WAL instead.", units.IEC(st.QueueBytes), units.IEC(free)))
 	}
 	if ret == nil {
 		return out
@@ -772,9 +773,9 @@ func (r *run) warnings(st Status) []string {
 				fmtSeconds(left), fmtSeconds(window)))
 		}
 	case ret.State == "unreserved":
-		out = append(out, fmt.Sprintf("The source keeps more WAL for this migration (%s) than max_slot_wal_keep_size allows: PostgreSQL may remove WAL it still needs at its next checkpoint, which ends the migration.", fmtBytes(ret.RetainedBytes)))
+		out = append(out, fmt.Sprintf("The source keeps more WAL for this migration (%s) than max_slot_wal_keep_size allows: PostgreSQL may remove WAL it still needs at its next checkpoint, which ends the migration.", units.IEC(ret.RetainedBytes)))
 	case ret.SafeBytes != nil && *ret.SafeBytes < (ret.RetainedBytes+*ret.SafeBytes)/4:
-		out = append(out, fmt.Sprintf("Only %s more WAL can be written before the source may drop what this migration still needs (max_slot_wal_keep_size).", fmtBytes(*ret.SafeBytes)))
+		out = append(out, fmt.Sprintf("Only %s more WAL can be written before the source may drop what this migration still needs (max_slot_wal_keep_size).", units.IEC(*ret.SafeBytes)))
 	}
 	return out
 }
@@ -894,20 +895,6 @@ func (m *Manager) fail(ctx context.Context, r *run, err error, log *slog.Logger)
 		log.Warn("live.teardown", "error", err)
 	}
 	return errEnded
-}
-
-// fmtBytes renders a byte count with a binary unit, e.g. 1.5 GiB.
-func fmtBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
 // catchUp ends catch-up once every change up to the catch-up position is

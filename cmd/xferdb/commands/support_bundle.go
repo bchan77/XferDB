@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 var supportBundleCmd = &cobra.Command{
@@ -99,7 +101,7 @@ func runSupportBundle(name, projectID, outputPath string) error {
 	}
 
 	absPath, _ := filepath.Abs(outputPath)
-	fmt.Printf("Support bundle saved to: %s (%s)\n", absPath, humanSize(n))
+	fmt.Printf("Support bundle saved to: %s (%s)\n", absPath, units.Bytes(n))
 	fmt.Println("\nBundle contents:")
 	fmt.Println("  - system.json         System and version info")
 	fmt.Println("  - project.json        Project config (credentials redacted)")
@@ -127,23 +129,4 @@ func sanitizeForFilename(s string) string {
 		}
 	}
 	return string(result)
-}
-
-// humanSize formats bytes as a human-readable string.
-func humanSize(bytes int64) string {
-	const (
-		KB = 1024
-		MB = KB * 1024
-		GB = MB * 1024
-	)
-	switch {
-	case bytes >= GB:
-		return fmt.Sprintf("%.1f GB", float64(bytes)/GB)
-	case bytes >= MB:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/MB)
-	case bytes >= KB:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/KB)
-	default:
-		return fmt.Sprintf("%d bytes", bytes)
-	}
 }

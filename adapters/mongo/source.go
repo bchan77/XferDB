@@ -19,6 +19,7 @@ import (
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"gitea.homelab.local/nextdevops/XferDB/state"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Source implements adapters.SourceAdapter for MongoDB.
@@ -603,39 +604,17 @@ func (s *Source) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	if err := db.RunCommand(ctx, bson.D{{Key: "dbStats", Value: 1}}).Decode(&dbStats); err == nil {
 		if dataSize, ok := dbStats["dataSize"].(int64); ok {
 			info.SizeBytes = dataSize
-			info.SizeHuman = humanSize(dataSize)
+			info.SizeHuman = units.Bytes(dataSize)
 		} else if dataSize, ok := dbStats["dataSize"].(float64); ok {
 			info.SizeBytes = int64(dataSize)
-			info.SizeHuman = humanSize(int64(dataSize))
+			info.SizeHuman = units.Bytes(int64(dataSize))
 		} else if dataSize, ok := dbStats["dataSize"].(int32); ok {
 			info.SizeBytes = int64(dataSize)
-			info.SizeHuman = humanSize(int64(dataSize))
+			info.SizeHuman = units.Bytes(int64(dataSize))
 		}
 	}
 
 	return info, nil
-}
-
-// humanSize formats bytes as a human-readable string.
-func humanSize(bytes int64) string {
-	const (
-		KB = 1024
-		MB = KB * 1024
-		GB = MB * 1024
-		TB = GB * 1024
-	)
-	switch {
-	case bytes >= TB:
-		return fmt.Sprintf("%.1f TB", float64(bytes)/TB)
-	case bytes >= GB:
-		return fmt.Sprintf("%.1f GB", float64(bytes)/GB)
-	case bytes >= MB:
-		return fmt.Sprintf("%.1f MB", float64(bytes)/MB)
-	case bytes >= KB:
-		return fmt.Sprintf("%.1f KB", float64(bytes)/KB)
-	default:
-		return fmt.Sprintf("%d B", bytes)
-	}
 }
 
 // ── helpers ───────────────────────────────────────────────────────────────────

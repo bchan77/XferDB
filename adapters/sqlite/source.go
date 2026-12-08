@@ -5,10 +5,10 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // Source implements adapters.SourceAdapter for SQLite.
@@ -144,31 +144,9 @@ func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.Batc
 	}
 	batch := &adapters.Batch{Records: records, Size: len(records)}
 	if opts.PKCol != "" && len(records) > 0 {
-		batch.LastPK = pkInt64(records[len(records)-1][opts.PKCol])
+		batch.LastPK = adapters.PKInt64(records[len(records)-1][opts.PKCol])
 	}
 	return batch, nil
-}
-
-func pkInt64(v interface{}) int64 {
-	switch x := v.(type) {
-	case int64:
-		return x
-	case int32:
-		return int64(x)
-	case int:
-		return int64(x)
-	case int16:
-		return int64(x)
-	case int8:
-		return int64(x)
-	case []byte:
-		n, _ := strconv.ParseInt(string(x), 10, 64)
-		return n
-	case string:
-		n, _ := strconv.ParseInt(x, 10, 64)
-		return n
-	}
-	return 0
 }
 
 func (s *Source) CheckPermissions(ctx context.Context) (*adapters.PermissionCheck, error) {
@@ -228,7 +206,7 @@ func (s *Source) GetInfo(ctx context.Context) (*adapters.DatabaseInfo, error) {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pageCount); err == nil {
 		if err := s.db.QueryRowContext(ctx, `PRAGMA page_size`).Scan(&pageSize); err == nil {
 			info.SizeBytes = pageCount * pageSize
-			info.SizeHuman = humanSize(info.SizeBytes)
+			info.SizeHuman = units.Bytes(info.SizeBytes)
 		}
 	}
 
