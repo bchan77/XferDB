@@ -138,8 +138,8 @@ func TestWalkDocument_MultipleDocuments_Accumulates(t *testing.T) {
 func TestFieldAcc_TypeList_SortedByCountDesc(t *testing.T) {
 	acc := &fieldAcc{
 		typeCounts: map[string]int{
-			"String":  5,
-			"Int32":   3,
+			"String": 5,
+			"Int32":  3,
 			"Double": 10,
 		},
 	}
@@ -175,7 +175,7 @@ func TestShouldSkipCollection(t *testing.T) {
 		{"my_view", "view", true},
 		{"sensor_data", "timeseries", true},
 		{"logs.files_metadata", "collection", false}, // contains "files" but not as suffix without "."
-		{"myfiles", "collection", false},              // ends with "files" but no preceding dot
+		{"myfiles", "collection", false},             // ends with "files" but no preceding dot
 	}
 	for _, c := range cases {
 		got := shouldSkipCollection(c.name, c.collType)

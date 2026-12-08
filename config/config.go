@@ -53,19 +53,19 @@ type ServerConfig struct {
 // Defaults supplies defaults for fields that the `migrate` command would
 // otherwise take from flags. Anything the user sets on the CLI overrides.
 type Defaults struct {
-	TableWorkers   int             `yaml:"table_workers" json:"table_workers"`
-	SegmentWorkers int             `yaml:"segment_workers" json:"segment_workers"`
-	BatchSize      int             `yaml:"batch_size" json:"batch_size"`
-	BulkCopy       bool            `yaml:"bulk_copy" json:"bulk_copy"`
-	AsyncPipeline  bool            `yaml:"async_pipeline" json:"async_pipeline"`
+	TableWorkers   int                  `yaml:"table_workers" json:"table_workers"`
+	SegmentWorkers int                  `yaml:"segment_workers" json:"segment_workers"`
+	BatchSize      int                  `yaml:"batch_size" json:"batch_size"`
+	BulkCopy       bool                 `yaml:"bulk_copy" json:"bulk_copy"`
+	AsyncPipeline  bool                 `yaml:"async_pipeline" json:"async_pipeline"`
 	OnError        adapters.ErrorPolicy `yaml:"on_error" json:"on_error"`
-	Tables         []string        `yaml:"tables" json:"tables"`
+	Tables         []string             `yaml:"tables" json:"tables"`
 }
 
 // Project is one migration project defined inline in the config file.
 type Project struct {
-	Name        string                  `yaml:"name" json:"name"`
-	Description string                  `yaml:"description" json:"description"`
+	Name        string                    `yaml:"name" json:"name"`
+	Description string                    `yaml:"description" json:"description"`
 	Source      adapters.ConnectionConfig `yaml:"source" json:"source"`
 	Target      adapters.ConnectionConfig `yaml:"target" json:"target"`
 	Transfer    adapters.TransferConfig   `yaml:"transfer" json:"transfer"`

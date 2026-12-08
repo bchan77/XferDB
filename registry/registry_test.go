@@ -7,11 +7,11 @@ import (
 
 func TestParseConnectionString_MongoDB(t *testing.T) {
 	tests := []struct {
-		name        string
-		dsn         string
-		wantType    string
-		wantDB      string
-		wantDSN     string // full URI must be preserved verbatim
+		name     string
+		dsn      string
+		wantType string
+		wantDB   string
+		wantDSN  string // full URI must be preserved verbatim
 	}{
 		{
 			name:     "standard mongodb URI",

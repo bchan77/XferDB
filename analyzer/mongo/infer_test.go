@@ -70,8 +70,8 @@ func TestSanitizeName_DotNotationToUnderscore(t *testing.T) {
 
 func TestSingleTypeMapping_AllTypes(t *testing.T) {
 	cases := []struct {
-		bsonType    string
-		wantPgType  string
+		bsonType     string
+		wantPgType   string
 		wantStrategy string
 	}{
 		{"String", "text", "direct"},

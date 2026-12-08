@@ -20,7 +20,7 @@ type FieldOption struct {
 
 // InferredField is the full inference result for one field.
 type InferredField struct {
-	Frequency FieldFrequency    `json:"frequency"`
+	Frequency FieldFrequency      `json:"frequency"`
 	PlanRow   state.SchemaPlanRow `json:"plan_row"` // recommended mapping
 	Options   []FieldOption       `json:"options"`
 	Warnings  []string            `json:"warnings,omitempty"`

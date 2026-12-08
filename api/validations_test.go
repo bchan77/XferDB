@@ -434,7 +434,6 @@ func TestPerTableValidation(t *testing.T) {
 	}
 }
 
-
 // TestUpdateProjectKeepsMiningDSN: an Oracle source's mining connection
 // (#196) isn't shown back by the settings form, so a PUT without
 // source_config.mining_dsn keeps it, and "" removes it.
