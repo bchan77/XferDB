@@ -166,6 +166,12 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL to PostgreSQL: columns of user-defined types migrate** (#304). When XferDB made
+  the target schema itself (no pg_dump on the server's host, or a project with exclusions,
+  transforms or renames), a column whose type is a domain, enum, composite or range failed
+  CREATE TABLE with `type "core.country_code" does not exist`. Those types (and the types they
+  use) are now created on the target first, with a domain's default, NOT NULL and checks; ones
+  the target already has are kept.
 - **PostgreSQL to PostgreSQL: columns that default to a standalone sequence migrate** (#301). A
   default such as `nextval('audit.change_log_seq')` on a sequence the column doesn't own (not
   serial, not identity) failed CREATE TABLE with `relation "audit.change_log_seq" does not exist`
