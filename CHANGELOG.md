@@ -162,6 +162,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **A resumed table copied by several workers goes on from where it stopped** (#290). With
+  `--segment-workers` above 1, a table with an integer primary key kept no checkpoint, so
+  `xferdb resume` copied it again from its first row. Each worker's key range now records its
+  progress after every batch; a resume skips the finished ranges and continues the others from
+  their last copied key. Tables without an integer primary key (copied by OFFSET) still start over.
 - **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
   pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
   table copied again were inserted a second time, and the resumed run then failed building the key
