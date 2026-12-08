@@ -145,6 +145,11 @@ func listTables(ctx context.Context, db *sql.DB, all bool) (names, dotted []stri
 		SELECT table_schema, table_name, table_schema = current_schema()
 		FROM information_schema.tables
 		WHERE table_type = 'BASE TABLE' AND `+filter+`
+		  -- A partition is migrated through its root (#310): reading the root
+		  -- returns every partition's rows, and listing both copied them twice.
+		  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+		    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		    WHERE n.nspname = table_schema AND c.relname = table_name AND c.relispartition)
 		ORDER BY table_schema <> current_schema(), table_schema, table_name`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("postgres list tables: %w", err)
@@ -343,7 +348,7 @@ func getIndexes(ctx context.Context, db *sql.DB, schemaName, table string) ([]ad
 		JOIN pg_namespace n ON n.oid = t.relnamespace
 		JOIN generate_subscripts(ix.indkey, 1) AS k(pos) ON true
 		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.pos]
-		WHERE n.nspname = `+schemaExpr(2)+` AND t.relname = $1 AND t.relkind = 'r'
+		WHERE n.nspname = `+schemaExpr(2)+` AND t.relname = $1 AND t.relkind IN ('r', 'p')
 		AND NOT ix.indisprimary
 		AND ix.indkey[k.pos] != 0
 		GROUP BY i.relname, ix.indisunique

@@ -352,3 +352,39 @@ func waitFor(t *testing.T, ok func() bool) {
 		time.Sleep(200 * time.Millisecond)
 	}
 }
+
+// TestStreamPartitionedTable: a partitioned table is streamed through its
+// root (#310): changes in any partition, and a row moved to another
+// partition, come under the root's name, which is the one XferDB migrated.
+func TestStreamPartitionedTable(t *testing.T) {
+	cfg, db := cdcSource(t)
+	var version int
+	if err := db.QueryRow(`SELECT current_setting('server_version_num')::int`).Scan(&version); err != nil || version < 130000 {
+		t.Skipf("PostgreSQL %d: publish_via_partition_root is 13+", version)
+	}
+	stream := fmt.Sprintf("part%d", time.Now().UnixNano())
+	table := "xferdb_cdc_part_" + stream
+	mustExec(t, db, `CREATE TABLE `+table+` (id int, kind text, v text, PRIMARY KEY (id, kind)) PARTITION BY LIST (kind)`)
+	mustExec(t, db, `CREATE TABLE `+table+`_a PARTITION OF `+table+` FOR VALUES IN ('a')`)
+	mustExec(t, db, `CREATE TABLE `+table+`_rest PARTITION OF `+table+` DEFAULT`)
+	defer mustExec(t, db, `DROP TABLE IF EXISTS `+table)
+
+	src, _, out, stop := startStream(t, cfg, stream, []string{table}, nil)
+	defer src.Teardown(context.Background()) //nolint:errcheck
+	defer stop()
+	mustExec(t, db, `INSERT INTO `+table+` VALUES (1, 'a', 'x'), (2, 'b', 'y')`)
+	mustExec(t, db, `UPDATE `+table+` SET v = 'z' WHERE id = 2`)
+	mustExec(t, db, `UPDATE `+table+` SET kind = 'c' WHERE id = 1`) // moves to the default partition
+	var got []string
+	// A row moved to another partition comes as a delete and an insert.
+	for i := 0; i < 5; i++ {
+		c := next(t, out)
+		got = append(got, fmt.Sprintf("%s %s %v", c.Op, c.Table, c.Key["id"]))
+		if c.Table != table {
+			t.Errorf("change %d came as table %q, want the root %q", i, c.Table, table)
+		}
+	}
+	if want := "insert " + table + " 1"; len(got) != 5 || got[4] != want {
+		t.Errorf("changes %v, want the move's insert last", got)
+	}
+}
