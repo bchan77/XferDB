@@ -442,6 +442,15 @@ func (m *Manager) Resume(ctx context.Context, id string) error {
 	return m.DB.SetMigrationStatus(ctx, id, adapters.StatusInProgress)
 }
 
+// unacceptedBlock returns the schema change apply reports it is stopped at,
+// unless Resume has already accepted it (apply just hasn't seen that yet).
+func unacceptedBlock(apply *cdc.ApplyStatus, dir string) *cdc.SchemaChange {
+	if apply == nil || apply.Blocked == nil || apply.Blocked.Seq <= worker.SchemaAccepted(dir) {
+		return nil
+	}
+	return apply.Blocked
+}
+
 // Stop ends a live migration's stream: supervision and both workers stop,
 // the source's slot and publication are dropped, the target's applied
 // positions cleared and the worker directory removed. The migration's
@@ -640,9 +649,13 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 		}
 	}
 	// Apply stopped at a schema change: pause there, keeping the change
-	// (apply itself is stopped once paused) until Resume accepts it.
-	if st.Apply != nil && st.Apply.Blocked != nil && stream != nil && stream.SchemaChange == "" {
-		b, err := json.Marshal(st.Apply.Blocked)
+	// (apply itself is stopped once paused) until Resume accepts it. A
+	// change already accepted is not new: apply is still running for one
+	// more tick after the pause, and checks the accepted seq only every
+	// 500 ms, so a Resume just before this tick finds it still Blocked on
+	// the change it accepted (#294).
+	if blocked := unacceptedBlock(st.Apply, r.dir); blocked != nil && stream != nil && stream.SchemaChange == "" {
+		b, err := json.Marshal(blocked)
 		if err != nil {
 			return err
 		}
@@ -654,8 +667,8 @@ func (m *Manager) check(ctx context.Context, r *run, src cdc.ChangeSource, log *
 			return err
 		}
 		st.Paused = true
-		log.Warn("live.schema_change", "table", st.Apply.Blocked.Table, "seq", st.Apply.Blocked.Seq,
-			"change", strings.Join(st.Apply.Blocked.Summary, "; "))
+		log.Warn("live.schema_change", "table", blocked.Table, "seq", blocked.Seq,
+			"change", strings.Join(blocked.Summary, "; "))
 	}
 	if stream != nil && stream.SchemaChange != "" {
 		var sc cdc.SchemaChange

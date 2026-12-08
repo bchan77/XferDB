@@ -336,8 +336,8 @@ func (m *Manager) drain(ctx context.Context, r *run, src cdc.ChangeSource) (uint
 		}
 		// Apply won't pass a schema change before it is accepted.
 		sc := st.SchemaChange
-		if sc == nil && st.Apply != nil {
-			sc = st.Apply.Blocked
+		if sc == nil {
+			sc = unacceptedBlock(st.Apply, r.dir)
 		}
 		if sc != nil {
 			return 0, nil, fmt.Errorf("a schema change on the source stopped the stream at %s (%s): apply it to the target, resume the migration, then cut over again",
