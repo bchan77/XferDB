@@ -166,6 +166,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
+  parent was read without `ONLY`, so its copy also carried every child's rows, which were then
+  copied again into the children: the target's parent held them twice and validation failed
+  (`row counts differ: source has 100000, target has 200000`). An inheritance parent is now read
+  with `ONLY`, in the copy and in validation.
 - **PostgreSQL to PostgreSQL: columns that default to a standalone sequence migrate** (#301). A
   default such as `nextval('audit.change_log_seq')` on a sequence the column doesn't own (not
   serial, not identity) failed CREATE TABLE with `relation "audit.change_log_seq" does not exist`
