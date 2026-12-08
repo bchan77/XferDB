@@ -20,6 +20,19 @@ jobs:
         run: |
           dnf install -y gcc
 
+      # gofmt drift collects unnoticed otherwise (#277): editors that format on
+      # save then add unrelated diffs, and conflicts, to the next PR.
+      - name: Check formatting
+        shell: bash
+        run: |
+          set -eu
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "These files aren't gofmt-clean; run: gofmt -w $(echo $unformatted)"
+            gofmt -d $unformatted
+            exit 1
+          fi
+
       - name: Build and test
         id: build
         shell: bash

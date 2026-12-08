@@ -69,9 +69,9 @@ type Collector struct {
 	startedAt time.Time
 
 	// per-table tracking — order preserved, status updated as events arrive
-	tableIndex    map[string]int // name → index in snapshot.TableDetails
-	tableRows     map[string]int64
-	tableStarted  map[string]time.Time // for per-table elapsed logging
+	tableIndex   map[string]int // name → index in snapshot.TableDetails
+	tableRows    map[string]int64
+	tableStarted map[string]time.Time // for per-table elapsed logging
 
 	// rolling rate calculation
 	lastSampleTime  time.Time
