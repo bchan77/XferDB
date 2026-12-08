@@ -166,6 +166,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **Web UI: a way back from a table's page** (#300). The table page (column types and *Reshape on
+  the way*) had only the small breadcrumb at the top, out of view by the time you reached the
+  Reshape card, so after **Save reshaping** the browser's Back button was the only way out. The
+  page header now has **← Back to tables** (*collections* for MongoDB), like the Settings page,
+  and the "Saved" message has a **Back to tables** button next to it.
 - **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
   pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
   table copied again were inserted a second time, and the resumed run then failed building the key
