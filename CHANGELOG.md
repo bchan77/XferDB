@@ -157,6 +157,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
+  pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
+  table copied again were inserted a second time, and the resumed run then failed building the key
+  (`could not create unique index ... (23505)`). A resume now adds the primary keys before it copies,
+  and the repeated rows replace themselves.
 - **A state path containing `?`, `#` or `%` opened the wrong file** (#274). The SQLite driver read a
   `?` in the path as the start of its options. These characters are now escaped.
 - **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture
