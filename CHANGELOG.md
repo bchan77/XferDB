@@ -166,6 +166,14 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL to PostgreSQL: columns that default to a standalone sequence migrate** (#301). A
+  default such as `nextval('audit.change_log_seq')` on a sequence the column doesn't own (not
+  serial, not identity) failed CREATE TABLE with `relation "audit.change_log_seq" does not exist`
+  whenever XferDB made the target schema itself (no pg_dump on the server's host, or a project
+  with exclusions, transforms or renames). The sequence is now created on the target first.
+  After the copy it is set to the source's value, on both paths: with pg_dump the migration
+  succeeded but left the sequence at its start, so the next insert on the target hit a duplicate
+  key.
 - **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
   pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
   table copied again were inserted a second time, and the resumed run then failed building the key
