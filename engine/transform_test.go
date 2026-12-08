@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/sha512"
 	"database/sql"
 	"encoding/hex"
 	"path/filepath"
@@ -90,7 +91,7 @@ func TestTransforms(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			c.cfg.Transforms = map[string]map[string]string{
 				"USERS":  {"Email": "sha256", "ssn": "null", "note": "default:unknown", "score": "default:0"},
-				"orders": {"user_email": "sha256"},
+				"orders": {"user_email": "sha512"}, // #278
 			}
 			err, tgtPath, val := runTransformed(t, c.cfg, validate.LevelL2)
 			if err != nil {
@@ -133,7 +134,7 @@ func TestTransforms(t *testing.T) {
 			if err := tgt.QueryRow(`SELECT user_email FROM orders WHERE id = 10`).Scan(&oe); err != nil {
 				t.Fatal(err)
 			}
-			if oe != hashOf("a@x") {
+			if sum := sha512.Sum512([]byte("a@x")); oe != hex.EncodeToString(sum[:]) {
 				t.Errorf("orders.user_email = %q", oe)
 			}
 			var ddl string
