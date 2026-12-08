@@ -127,24 +127,51 @@ func init() {
 // when a migration completes.
 func awaitAutoValidation(migrationID string) error {
 	fmt.Println("\nWaiting for validation (skip it next time with --skip-validation)...")
+	return awaitValidationExcept(migrationID, nil)
+}
+
+// validationPollInterval is how often awaitValidationExcept looks for the
+// new validation, at most 30 times; tests shorten it.
+var validationPollInterval = time.Second
+
+// awaitValidationExcept follows the migration's newest validation that isn't
+// in seen: a resumed migration may already have one from before it failed
+// (per_table mode validates each table as it completes), which isn't the
+// one the server starts when the resumed run completes (#281).
+func awaitValidationExcept(migrationID string, seen map[string]bool) error {
 	url := ServerAddr + "/api/v1/migrations/" + migrationID + "/validations"
 	// The server starts the run right after marking the migration complete;
 	// give it a moment to appear.
 	for i := 0; i < 30; i++ {
-		resp, err := http.Get(url)
-		if err == nil {
-			var vs []struct {
-				ID string `json:"id"`
-			}
-			json.NewDecoder(resp.Body).Decode(&vs)
-			resp.Body.Close()
-			if len(vs) > 0 {
-				return followValidation(vs[0].ID)
-			}
+		if vs, err := listValidationIDs(url); err == nil && len(vs) > 0 && !seen[vs[0]] {
+			return followValidation(vs[0])
 		}
-		time.Sleep(time.Second)
+		time.Sleep(validationPollInterval)
 	}
 	return fmt.Errorf("no validation appeared for migration %s; start one with 'xferdb validate --migration %s'", migrationID, migrationID)
+}
+
+// listValidationIDs returns a migration's validation ids, newest first.
+func listValidationIDs(url string) ([]string, error) {
+	resp, err := http.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("server error %d", resp.StatusCode)
+	}
+	var vs []struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&vs); err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(vs))
+	for i, v := range vs {
+		ids[i] = v.ID
+	}
+	return ids, nil
 }
 
 // showPerTableAfterFailure prints the per_table validation of a migration
@@ -196,13 +223,18 @@ type validationView struct {
 func followValidation(id string) error {
 	url := ServerAddr + "/api/v1/validations/" + id
 	var v validationView
+	var watch serverWatch
 	for {
 		resp, err := http.Get(url)
 		if err != nil {
 			fmt.Printf("  [warn] validation fetch failed: %v\n", err)
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
 			time.Sleep(2 * time.Second)
 			continue
 		}
+		watch.ok()
 		v = validationView{}
 		json.NewDecoder(resp.Body).Decode(&v)
 		resp.Body.Close()
