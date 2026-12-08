@@ -166,6 +166,13 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL: partitioned tables are migrated once, through their root** (#310). A partitioned
+  table was copied as its root and again as each partition. With pg_dump's schema every row
+  landed twice and the partition's primary key failed (`could not create unique index
+  "login_events_p0_pkey"`); with XferDB's schema the target got the data twice, in the root and
+  in a plain table per partition. Partitions are no longer listed as tables of their own (the
+  root reads all their rows), the root's size is its partitions', and a live migration publishes
+  their changes under the root's name (`publish_via_partition_root`, PostgreSQL 13+).
 - **PostgreSQL: tables keyed by `GENERATED ALWAYS AS IDENTITY` migrate** (#306). With pg_dump's
   schema the target column is `ALWAYS`, as on the source, and every batch was refused
   (`cannot insert a non-DEFAULT value into column "id"`). Inserts now say
