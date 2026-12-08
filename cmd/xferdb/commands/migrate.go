@@ -643,22 +643,75 @@ func startMigration(projectID string, req map[string]any) (string, string, error
 	return result.ID, result.Validation, nil
 }
 
+// statsPollInterval is how often pollStats asks for progress; tests shorten it.
+var statsPollInterval = time.Second
+
+// endedWithoutStats reports whether a migration the server has no stats for
+// has ended, and how: nil for completed, an error for failed or cancelled
+// (#280). Before, pollStats decoded the 404 as an empty snapshot and polled
+// it forever.
+func endedWithoutStats(migrationID string) (bool, error) {
+	m, err := getMigration(migrationID)
+	if err != nil {
+		return false, nil // asked again on the next poll
+	}
+	switch m.Status {
+	case "completed":
+		fmt.Println("\nMigration complete.")
+		return true, nil
+	case "failed", "cancelled":
+		fmt.Println()
+		msg := m.Error
+		if msg == "" {
+			msg = "no error recorded"
+		}
+		return true, fmt.Errorf("migration %s %s (%s); 'xferdb resume' continues it from its checkpoints", migrationID, m.Status, msg)
+	}
+	return false, nil
+}
+
 // pollStats polls the stats endpoint every second and prints a full table-by-table
 // progress view until the migration completes or fails.
 func pollStats(migrationID string) error {
 	url := fmt.Sprintf("%s/api/v1/migrations/%s/stats", ServerAddr, migrationID)
 	var lastLines int
+	var watch serverWatch
 	for {
-		time.Sleep(time.Second)
+		time.Sleep(statsPollInterval)
 
 		resp, err := http.Get(url)
 		if err != nil {
 			fmt.Printf("  [warn] stats fetch failed: %v\n", err)
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
+			continue
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			// No stats for it on this server: it ended and the server
+			// restarted, which marks a run it was in the middle of failed.
+			resp.Body.Close()
+			if done, err := endedWithoutStats(migrationID); done || err != nil {
+				return err
+			}
+			if gone := watch.failed(fmt.Errorf("no stats for migration %s", migrationID)); gone != nil {
+				return gone
+			}
 			continue
 		}
 		var snap stats.StatsSnapshot
-		json.NewDecoder(resp.Body).Decode(&snap)
+		err = json.NewDecoder(resp.Body).Decode(&snap)
 		resp.Body.Close()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if err == nil {
+				err = fmt.Errorf("server error %d", resp.StatusCode)
+			}
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
+			continue
+		}
+		watch.ok()
 
 		// Move cursor up to overwrite previous output.
 		if lastLines > 0 {
@@ -1004,13 +1057,18 @@ func isLive(id string) bool {
 // on in the server.
 func followLive(id string) error {
 	seen := map[string]bool{}
+	var watch serverWatch
 	for {
 		m, err := getMigration(id)
 		if err != nil {
 			fmt.Printf("\n  [warn] %v\n", err)
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
 			time.Sleep(time.Second)
 			continue
 		}
+		watch.ok()
 		switch m.Status {
 		case "failed":
 			fmt.Println()

@@ -169,6 +169,11 @@ All notable changes to XferDB are documented here.
   server afterwards cut the validation off ("interrupted by server restart"). With the run's
   validation set to `off` it doesn't wait. A validation from before the migration failed
   (`per_table` mode) isn't mistaken for the new one.
+- **The CLI no longer waits forever on a server that died** (#280). `xferdb migrate`, `resume`,
+  `validate`, `cutover` and the live views kept retrying the server once a second, with no end. Now:
+  - **A server that stays unreachable:** they give up after 30 s, saying so, with exit 1.
+  - **A server that restarted:** it has no progress for the run and marks it failed, so they report
+    "migration … failed (interrupted by server restart)" and point at `xferdb resume`.
 - **A state path containing `?`, `#` or `%` opened the wrong file** (#274). The SQLite driver read a
   `?` in the path as the start of its options. These characters are now escaped.
 - **A sharded MongoDB live migration whose stream is lost now fails, instead of restarting capture

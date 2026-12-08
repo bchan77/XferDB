@@ -122,13 +122,18 @@ func startCutover(migrationID string, ignoreWrites bool, quietSeconds int) (stri
 // migration completes or the cutover stops short.
 func followCutover(migrationID string) error {
 	printed := map[string]bool{}
+	var watch serverWatch
 	for {
 		time.Sleep(time.Second)
 		m, err := getMigration(migrationID)
 		if err != nil {
 			fmt.Printf("  [warn] %v\n", err)
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
 			continue
 		}
+		watch.ok()
 		var c *cutoverView
 		if m.Live != nil {
 			c = m.Live.Cutover
@@ -161,9 +166,15 @@ func followCutover(migrationID string) error {
 // waitStreaming follows a live migration until it is streaming.
 func waitStreaming(id string) error {
 	seen := map[string]bool{}
+	var watch serverWatch
 	for {
 		m, err := getMigration(id)
-		if err == nil {
+		if err != nil {
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
+		} else {
+			watch.ok()
 			printLiveNotices(m, seen)
 			switch {
 			case m.Status == "failed" || m.Status == "cancelled":
