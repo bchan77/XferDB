@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+
+	"gitea.homelab.local/nextdevops/XferDB/units"
 )
 
 // leftoversCmd lists the live migration streams on the project's source
@@ -120,7 +122,7 @@ func listLeftovers(projectID string) error {
 			line += " in use"
 		}
 		if s.RetainedBytes != nil {
-			line += "  WAL held: " + fmtBytes(*s.RetainedBytes)
+			line += "  WAL held: " + units.IEC(*s.RetainedBytes)
 		}
 		fmt.Println(line)
 		fmt.Println("    " + s.Reason)

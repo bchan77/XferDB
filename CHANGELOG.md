@@ -147,8 +147,8 @@ All notable changes to XferDB are documented here.
 
 ### Changed
 - **One copy of the size and key helpers** (#276, step 1). The byte-size formatter that the five
-  adapters, the support bundle and the live manager each kept is now the `units` package, and the
-  SQL sources' `pkInt64` is `adapters.PKInt64`. That's 9 copies and about 200 lines fewer.
+  adapters, the support bundle, the live manager and the CLI each kept is now the `units` package,
+  and the SQL sources' `pkInt64` is `adapters.PKInt64`. That's 10 copies and about 210 lines fewer.
   `PKInt64` also reads unsigned integers, which the old copies returned as 0. The support bundle's
   size line now reads "512 B" rather than "512 bytes", and sizes from 1 PB print as PB everywhere.
 - **Migrations are about 2-4x faster on disks with slow fsync** (#274). The server's SQLite state file

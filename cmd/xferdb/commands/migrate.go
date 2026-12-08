@@ -12,6 +12,7 @@ import (
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"gitea.homelab.local/nextdevops/XferDB/config"
 	"gitea.homelab.local/nextdevops/XferDB/stats"
+	"gitea.homelab.local/nextdevops/XferDB/units"
 	"gitea.homelab.local/nextdevops/XferDB/validate"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -1099,7 +1100,7 @@ func liveLine(m *liveMigration) string {
 	if l.LagSeconds != nil {
 		secs = fmt.Sprintf("%.1fs", *l.LagSeconds)
 	}
-	behind := fmtBytes(l.LagBytes)
+	behind := units.IEC(l.LagBytes)
 	if l.BehindSeconds != nil {
 		behind = fmt.Sprintf("%.1fs", *l.BehindSeconds)
 	}
@@ -1107,7 +1108,7 @@ func liveLine(m *liveMigration) string {
 	if r := l.Retention; r != nil && r.WindowSeconds != nil && r.LeftSeconds != nil {
 		line += fmt.Sprintf("  Oplog: %s, %s left", fmtDuration(*r.WindowSeconds), fmtDuration(*r.LeftSeconds))
 	} else if r != nil {
-		line += fmt.Sprintf("  WAL held: %s", fmtBytes(r.RetainedBytes))
+		line += fmt.Sprintf("  WAL held: %s", units.IEC(r.RetainedBytes))
 	}
 	if l.Apply != nil {
 		line += fmt.Sprintf("  Applied: %s", fmtInt(l.Apply.ChangesApplied))
@@ -1122,18 +1123,4 @@ func liveLine(m *liveMigration) string {
 		line += "  apply: " + l.ApplyError
 	}
 	return line
-}
-
-// fmtBytes renders a byte count with a binary unit, e.g. 1.5 MiB.
-func fmtBytes(n int64) string {
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for m := n / unit; m >= unit; m /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
