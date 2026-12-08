@@ -166,6 +166,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
+  parent was read without `ONLY`, so its copy also carried every child's rows, which were then
+  copied again into the children: the target's parent held them twice and validation failed
+  (`row counts differ: source has 100000, target has 200000`). An inheritance parent is now read
+  with `ONLY`, in the copy and in validation.
 - **PostgreSQL: partitioned tables are migrated once, through their root** (#310). A partitioned
   table was copied as its root and again as each partition. With pg_dump's schema every row
   landed twice and the partition's primary key failed (`could not create unique index
