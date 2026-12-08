@@ -407,6 +407,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 
 		if !nativeSchema {
+			if err := e.createUserTypes(ctx, tables); err != nil {
+				return e.fail(ctx, fmt.Errorf("user-defined types: %w", err))
+			}
 			if err := e.createDefaultSequences(ctx, tables); err != nil {
 				return e.fail(ctx, fmt.Errorf("sequences used by column defaults: %w", err))
 			}
