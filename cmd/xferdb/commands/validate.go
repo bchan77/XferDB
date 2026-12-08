@@ -223,13 +223,18 @@ type validationView struct {
 func followValidation(id string) error {
 	url := ServerAddr + "/api/v1/validations/" + id
 	var v validationView
+	var watch serverWatch
 	for {
 		resp, err := http.Get(url)
 		if err != nil {
 			fmt.Printf("  [warn] validation fetch failed: %v\n", err)
+			if gone := watch.failed(err); gone != nil {
+				return gone
+			}
 			time.Sleep(2 * time.Second)
 			continue
 		}
+		watch.ok()
 		v = validationView{}
 		json.NewDecoder(resp.Body).Decode(&v)
 		resp.Body.Close()
