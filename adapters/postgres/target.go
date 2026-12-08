@@ -417,7 +417,10 @@ func (t *Target) upsertTx(ctx context.Context, tx *sql.Tx, table string, records
 			}
 		}
 
-		chunkQuery := fmt.Sprintf(`INSERT INTO %s (%s) VALUES %s %s`,
+		// OVERRIDING SYSTEM VALUE: a GENERATED ALWAYS identity column (made
+		// by pg_dump as on the source) takes the source's key only with it
+		// (#306); on any other table it changes nothing.
+		chunkQuery := fmt.Sprintf(`INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE VALUES %s %s`,
 			qualify(table),
 			strings.Join(quotedCols, ", "),
 			strings.Join(rowPlaceholders, ", "),

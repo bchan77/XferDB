@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -137,6 +138,25 @@ func (s *SQLChangeTx) Delete(ctx context.Context, table string, keys []map[strin
 	return nil
 }
 
+// changedColumns is the columns an update sets, sorted: those of u.Set,
+// less key columns it sets to the value they already have. Setting those is
+// a no-op everywhere but a PostgreSQL GENERATED ALWAYS identity column,
+// which refuses any value but DEFAULT (#306); a change event's new row
+// carries the key too. All of u.Set when nothing else is left.
+func changedColumns(u RowUpdate) []string {
+	var cols []string
+	for _, c := range sortedKeys(u.Set) {
+		if k, ok := u.Key[c]; ok && reflect.DeepEqual(k, u.Set[c]) {
+			continue
+		}
+		cols = append(cols, c)
+	}
+	if len(cols) == 0 {
+		return sortedKeys(u.Set)
+	}
+	return cols
+}
+
 func (s *SQLChangeTx) Update(ctx context.Context, table string, updates []RowUpdate) (int64, error) {
 	var found int64
 	for _, u := range updates {
@@ -144,7 +164,7 @@ func (s *SQLChangeTx) Update(ctx context.Context, table string, updates []RowUpd
 			continue
 		}
 		var args []interface{}
-		setCols := sortedKeys(u.Set)
+		setCols := changedColumns(u)
 		sets := make([]string, len(setCols))
 		for i, c := range setCols {
 			v, err := s.bind(ctx, table, c, u.Set[c])

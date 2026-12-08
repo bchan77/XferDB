@@ -166,6 +166,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL: tables keyed by `GENERATED ALWAYS AS IDENTITY` migrate** (#306). With pg_dump's
+  schema the target column is `ALWAYS`, as on the source, and every batch was refused
+  (`cannot insert a non-DEFAULT value into column "id"`). Inserts now say
+  `OVERRIDING SYSTEM VALUE`, so the source's keys are kept. A live migration's applied update no
+  longer sets key columns to the value they already have, which such a column also refused.
 - **PostgreSQL: tables with generated columns migrate** (#305). A table with a
   `GENERATED ALWAYS AS (...) STORED` column failed on a PostgreSQL target: with pg_dump's schema
   every batch was refused (`cannot insert a non-DEFAULT value into column "total"`, or with
