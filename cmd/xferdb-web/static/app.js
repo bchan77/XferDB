@@ -2276,7 +2276,12 @@ async function renderTableDetail(id, tableName) {
     <div class="breadcrumb">
       <a href="#/">Projects</a> / <a href="#/projects/${encodeURIComponent(id)}">${esc(project.name)}</a> / ${esc(tableName)}
     </div>
-    <div class="page-header"><h1 class="mono">${esc(tableName)}</h1></div>
+    <div class="page-header">
+      <h1 class="mono">${esc(tableName)}</h1>
+      <div class="actions-row">
+        <a class="btn" id="tableBackBtn" href="#/projects/${encodeURIComponent(id)}">← Back to ${project.source_config.type === 'mongodb' ? 'collections' : 'tables'}</a>
+      </div>
+    </div>
     ${locked ? `<div class="banner info">A migration is currently ${esc(lockedStatus)} for this project — schema editing is disabled until it finishes.</div>` : ''}
     ${validationStatusBanner(validationStatus)}
     <div id="detailArea"></div>
@@ -2471,7 +2476,8 @@ async function renderReshape(area, project, tableName, locked) {
         transfer_config: t,
       });
       project.transfer_config = t;
-      msg.innerHTML = `<div class="banner ok"><span>Saved. The next migration of ${esc(tableName)} uses it; tables already copied change once migrated again (with <em>Recreate schema</em> when columns, names or masked widths change).</span></div>`;
+      msg.innerHTML = `<div class="banner ok"><span>Saved. The next migration of ${esc(tableName)} uses it; tables already copied change once migrated again (with <em>Recreate schema</em> when columns, names or masked widths change).</span>
+        <a class="btn" id="rsBackLink" href="#/projects/${encodeURIComponent(project.id)}">Back to ${isMongo ? 'collections' : 'tables'}</a></div>`;
     } catch (err) {
       msg.innerHTML = errorBanner('Save failed: ' + err.message);
     }
