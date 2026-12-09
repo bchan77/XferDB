@@ -171,6 +171,11 @@ All notable changes to XferDB are documented here.
   rules weren't applied (a masked column reached the target in clear text), excluded columns were
   copied, and table and column renames were ignored. It now writes through the same path as every
   other copy.
+- **PostgreSQL without pg_dump: foreign keys of partitioned tables are created** (#318).
+  PostgreSQL gives a partitioned table's foreign key the same name on each partition, and
+  XferDB's catalog query matched constraints by name, so it read the key's columns once per
+  partition and the target refused it (`foreign key referenced-columns list must not contain
+  duplicates`). Foreign keys are now read from `pg_constraint`, one per constraint of the table.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed
