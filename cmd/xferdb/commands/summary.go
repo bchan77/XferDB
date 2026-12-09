@@ -107,26 +107,44 @@ func fetchSummary(migrationID string, refresh bool) (*summary.Migration, error) 
 }
 
 // printSummaryAfterRun prints a finished migration's summary, waiting a
-// little for the server's object comparison. It never fails the command:
-// the run's own result is what migrate reports.
+// little for the server's object comparison, unless the server says none
+// is coming (a run its restart interrupted, #285). It never fails the
+// command: the run's own result is what migrate reports.
 func printSummaryAfterRun(migrationID string) {
 	var s *summary.Migration
-	for i := 0; i < 30; i++ {
+	for i := 0; i < summaryWaits; i++ {
 		var err error
 		if s, err = fetchSummary(migrationID, false); err != nil {
 			fmt.Printf("\n(summary unavailable: %v)\n", err)
 			return
 		}
-		if s.Objects != nil {
+		if s.Objects != nil || !objectsComing(s) {
 			break
 		}
-		time.Sleep(time.Second)
+		time.Sleep(summaryPoll)
 	}
 	fmt.Println()
 	printSummary(s, false)
-	if s.Objects == nil {
+	switch {
+	case s.Objects != nil:
+	case objectsComing(s):
 		fmt.Println("  The source/target comparison is still running; see 'xferdb summary' in a moment.")
+	default:
+		fmt.Println("  No source/target comparison was taken for this run; 'xferdb summary --refresh' takes one.")
 	}
+}
+
+// summaryWaits polls of summaryPoll each: how long printSummaryAfterRun
+// waits for the object comparison.
+var (
+	summaryWaits = 30
+	summaryPoll  = time.Second
+)
+
+// objectsComing says whether s's object comparison is still to come: the
+// server says so, or is too old to say (then wait as before).
+func objectsComing(s *summary.Migration) bool {
+	return s.ObjectsPending == nil || *s.ObjectsPending
 }
 
 // shownNames is how many missing names a line lists without --names.

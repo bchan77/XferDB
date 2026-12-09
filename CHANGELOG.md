@@ -214,6 +214,14 @@ All notable changes to XferDB are documented here.
   their statistics alone. On k8s (MySQL 8.4, PostgreSQL 17) a 50,000-row table with statistics
   saying 18 was estimated at 18 on main and at 50,000, with the warning, on this branch, for
   about 50 ms more.
+- **`xferdb migrate` no longer waits 30 s for a summary that isn't coming** (#285). After a run
+  that a server restart interrupted, the CLI polled the summary for its source/target comparison
+  for 30 s, though the new server never takes one. The summary now says whether a comparison is
+  still to come (`objects_pending`), and the CLI stops waiting when it isn't: on k8s the client
+  exited 0.02 s after the restart instead of 30 s, printing the run's numbers and how to take a
+  comparison (`xferdb summary --refresh`). A server older than the field is waited on as before.
+  The web UI's *Summary* card, which showed "Comparing the source and target…" for good, says
+  no comparison was taken and stops asking.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed

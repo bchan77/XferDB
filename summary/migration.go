@@ -41,6 +41,11 @@ type Migration struct {
 
 	// Objects compares the two databases; nil until captured.
 	Objects *Inventories `json:"objects,omitempty"`
+	// ObjectsPending says, while Objects is nil, whether this server is
+	// still going to capture them: false for a run it never captured
+	// (one interrupted by a server restart) or isn't capturing yet. Nil
+	// from a server older than this field (#285).
+	ObjectsPending *bool `json:"objects_pending,omitempty"`
 }
 
 // SchemaStepCount is how many post-schema steps of a kind ended how.

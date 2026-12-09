@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
@@ -57,11 +58,28 @@ func (h *MigrationsHandler) RefreshSummary(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, s)
 }
 
+// summaryPending holds the migrations whose object comparison this
+// server is going to capture: from the start of the run (so a client that
+// sees the run end before the capture begins keeps waiting) until the
+// capture is saved or has failed. A migration not in it gets no summary
+// unless one is asked for (POST), so clients needn't wait for one (#285).
+var summaryPending sync.Map
+
+func markSummaryPending(id string)  { summaryPending.Store(id, struct{}{}) }
+func clearSummaryPending(id string) { summaryPending.Delete(id) }
+
+func isSummaryPending(id string) bool {
+	_, ok := summaryPending.Load(id)
+	return ok
+}
+
 // captureSummaryAfter captures a migration's object comparison once its
 // run has ended, in the background; a failure is only logged, the GET
 // still answering with the run's numbers.
 func captureSummaryAfter(db *state.MetaDB, id string, p *adapters.Project, log *slog.Logger) {
+	markSummaryPending(id)
 	go func() {
+		defer clearSummaryPending(id)
 		if err := CaptureSummary(context.Background(), db, id, p); err != nil {
 			log.Warn("migration.summary", "error", err)
 			return
@@ -230,6 +248,9 @@ func BuildSummary(ctx context.Context, db *state.MetaDB, id string) (*summary.Mi
 			return nil, fmt.Errorf("read stored summary: %w", err)
 		}
 		s.Objects = &inv
+	} else {
+		pending := isSummaryPending(id)
+		s.ObjectsPending = &pending
 	}
 	return s, nil
 }
