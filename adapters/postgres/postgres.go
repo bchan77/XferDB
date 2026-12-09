@@ -344,22 +344,31 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 }
 
 // getIndexes returns non-primary-key indexes for a table using pg catalog tables.
+// Columns is an index's plain key columns, in order; Definition (#311) is
+// its pg_get_indexdef text from USING on, and Refs every column it reads
+// (keys, expressions, INCLUDE, WHERE, from pg_depend), so an index on
+// expressions only is reported too.
 func getIndexes(ctx context.Context, db *sql.DB, schemaName, table string) ([]adapters.IndexDef, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 		    i.relname AS index_name,
 		    ix.indisunique AS is_unique,
-		    string_agg(a.attname, ',' ORDER BY k.pos) AS columns
+		    COALESCE((SELECT string_agg(a.attname, ',' ORDER BY k.pos)
+		      FROM generate_subscripts(ix.indkey, 1) AS k(pos)
+		      JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.pos]
+		      WHERE ix.indkey[k.pos] != 0 AND k.pos < ix.indnkeyatts), '') AS columns,
+		    pg_get_indexdef(ix.indexrelid) AS def,
+		    COALESCE((SELECT string_agg(DISTINCT a.attname, ',')
+		      FROM pg_depend d
+		      JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+		      WHERE d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+		        AND d.refclassid = 'pg_class'::regclass AND d.refobjid = t.oid AND d.refobjsubid > 0), '') AS refs
 		FROM pg_class t
 		JOIN pg_index ix ON ix.indrelid = t.oid
 		JOIN pg_class i ON i.oid = ix.indexrelid
 		JOIN pg_namespace n ON n.oid = t.relnamespace
-		JOIN generate_subscripts(ix.indkey, 1) AS k(pos) ON true
-		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.pos]
 		WHERE n.nspname = `+schemaExpr(2)+` AND t.relname = $1 AND t.relkind IN ('r', 'p')
 		AND NOT ix.indisprimary
-		AND ix.indkey[k.pos] != 0
-		GROUP BY i.relname, ix.indisunique
 		ORDER BY i.relname`, table, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("postgres indexes(%s): %w", table, err)
@@ -368,18 +377,33 @@ func getIndexes(ctx context.Context, db *sql.DB, schemaName, table string) ([]ad
 
 	var result []adapters.IndexDef
 	for rows.Next() {
-		var name, colCSV string
+		var name, colCSV, def, refCSV string
 		var unique bool
-		if err := rows.Scan(&name, &unique, &colCSV); err != nil {
+		if err := rows.Scan(&name, &unique, &colCSV, &def, &refCSV); err != nil {
 			return nil, err
 		}
-		result = append(result, adapters.IndexDef{
-			Name:    name,
-			Columns: strings.Split(colCSV, ","),
-			Unique:  unique,
-		})
+		ix := adapters.IndexDef{Name: name, Unique: unique, Definition: indexTail(def)}
+		if colCSV != "" {
+			ix.Columns = strings.Split(colCSV, ",")
+		}
+		if refCSV != "" {
+			ix.Refs = strings.Split(refCSV, ",")
+		}
+		if len(ix.Columns) == 0 && ix.Definition == "" {
+			continue // nothing a target could build
+		}
+		result = append(result, ix)
 	}
 	return result, rows.Err()
+}
+
+// indexTail returns pg_get_indexdef's text from " USING " on: what follows
+// "CREATE [UNIQUE] INDEX name ON [ONLY] table". Empty if it isn't there.
+func indexTail(def string) string {
+	if i := strings.Index(def, " USING "); i >= 0 {
+		return def[i+1:]
+	}
+	return ""
 }
 
 // getForeignKeys returns foreign key constraints for a table. A referenced

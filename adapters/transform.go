@@ -197,7 +197,7 @@ func (t Transform) fits(schema TableSchema, col ColumnDef) error {
 		}
 	case TransformDefault, TransformSet:
 		for _, ix := range schema.Indexes {
-			if ix.Unique && usesAny(ix.Columns, map[string]bool{col.Name: true}) {
+			if ix.Unique && usesAny(ix.Uses(), map[string]bool{col.Name: true}) {
 				return fmt.Errorf("the column is in unique index %s, which one repeated value would break", ix.Name)
 			}
 		}

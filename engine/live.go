@@ -263,6 +263,7 @@ func DeferredSchema(ctx context.Context, project *adapters.Project, db *state.Me
 	if workers < 1 {
 		workers = 1
 	}
+	schemas = indexDefinitions(project.SourceConfig.Type, project.TargetConfig.Type, schemas)
 	return e.createPostSchema(ctx, stageSchema(schemas, stage), workers)
 }
 

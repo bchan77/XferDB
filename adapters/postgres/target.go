@@ -165,6 +165,12 @@ func (t *Target) CreateIndexes(ctx context.Context, table string, indexes []adap
 		}
 		query := fmt.Sprintf(`CREATE %sINDEX IF NOT EXISTS %s ON %s (%s)`,
 			unique, quote(idx.Name), qualify(table), strings.Join(cols, ", "))
+		if idx.Definition != "" {
+			// A PostgreSQL source's index as it defined it (#311): method,
+			// operator classes, expressions, INCLUDE, WHERE.
+			query = fmt.Sprintf(`CREATE %sINDEX IF NOT EXISTS %s ON %s %s`,
+				unique, quote(idx.Name), qualify(table), idx.Definition)
+		}
 		if _, err := t.db.ExecContext(ctx, query); err != nil {
 			return fmt.Errorf("create index %s on %s: %w", idx.Name, table, err)
 		}
