@@ -174,6 +174,11 @@ All notable changes to XferDB are documented here.
   `ON CONFLICT` couldn't use them. The attaches now run, each with the key or index it completes:
   with the primary keys when a resume or a YugabyteDB target adds those first, and at the same stage
   of a live migration.
+- **A MongoDB collection copied by several workers now applies the reshape rules** (#296). With
+  `--segment-workers` above 1, the `_id`-range copy wrote documents as they were read: masking
+  rules weren't applied (a masked column reached the target in clear text), excluded columns were
+  copied, and table and column renames were ignored. It now writes through the same path as every
+  other copy.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed
@@ -217,6 +222,11 @@ All notable changes to XferDB are documented here.
   Reshape card, so after **Save reshaping** the browser's Back button was the only way out. The
   page header now has **← Back to tables** (*collections* for MongoDB), like the Settings page,
   and the "Saved" message has a **Back to tables** button next to it.
+- **Resuming past a schema change no longer pauses again at the same change** (#294). Apply keeps
+  running for one more second after a live migration pauses at a schema change, and it checks for
+  the accepted change only every 500 ms. A Resume in that window was taken for a new change: the
+  migration paused again at the change just accepted, and needed a second Resume. A change at or
+  below the accepted one no longer pauses the migration or stops a cutover.
 - **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
   pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
   table copied again were inserted a second time, and the resumed run then failed building the key
