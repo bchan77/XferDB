@@ -123,7 +123,7 @@ func WithoutColumns(schema TableSchema, drop map[string]bool) TableSchema {
 	}
 	out.Indexes = nil
 	for _, ix := range schema.Indexes {
-		if !usesAny(ix.Columns, drop) {
+		if !usesAny(ix.Uses(), drop) {
 			out.Indexes = append(out.Indexes, ix)
 		}
 	}

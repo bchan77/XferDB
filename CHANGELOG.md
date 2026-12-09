@@ -166,6 +166,14 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL → PostgreSQL without pg_dump keeps each index as the source defines it** (#311).
+  When XferDB made the schema itself (exclusions, transforms, renames, a schema plan, or no
+  pg_dump), every index became a plain btree on its columns: a gist index on a `point` column
+  failed (`data type point has no default operator class for access method "btree"`), and gin,
+  brin, hash, partial, expression and `INCLUDE` indexes became different indexes (an index on
+  expressions only was left out). The index is now created from the source's definition, with
+  renamed columns renamed in it, and the source's extensions (`pg_trgm`, `btree_gist`, …) are
+  created first; one the target can't create is logged. Other pairings keep plain indexes.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed
