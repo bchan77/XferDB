@@ -125,8 +125,10 @@ func (e *Engine) pgDumpPostData(ctx context.Context, src, tgt adapters.Connectio
 	}
 
 	// Parse the dump into named DDL blocks and execute each one individually.
+	blocks := parsePgDumpBlocks(dumpOut.Bytes())
+	keep = withAttachParents(blocks, keep)
 	var execErr error
-	for _, stmt := range parsePgDumpBlocks(dumpOut.Bytes()) {
+	for _, stmt := range blocks {
 		if keep != nil && !keep(stmt) {
 			continue
 		}
@@ -154,6 +156,73 @@ func isPrimaryKey(b ddlBlock) bool {
 	return b.Type == "CONSTRAINT" && strings.Contains(strings.ToUpper(b.SQL), "PRIMARY KEY")
 }
 
+// withAttachParents makes keep decide an INDEX ATTACH block (a partition's
+// index joining its partitioned table's index, #320) as it decides the block
+// creating that parent index: the attach must run with it, as a partitioned
+// table's key or unique index stays invalid, and unusable by a foreign key or
+// ON CONFLICT, until every partition's index is attached. pg_dump writes each
+// attach after both indexes, so running it in the parent's stage finds both.
+func withAttachParents(blocks []ddlBlock, keep func(ddlBlock) bool) func(ddlBlock) bool {
+	if keep == nil {
+		return nil
+	}
+	creates := map[string]ddlBlock{} // schema.index -> the block creating it
+	for _, b := range blocks {
+		switch b.Type {
+		case "INDEX", "UNIQUE INDEX":
+			creates[b.Schema+"."+b.Name] = b
+		case "CONSTRAINT":
+			// "table constraint": a key or unique constraint's index has the
+			// constraint's name.
+			if _, name, ok := strings.Cut(b.Name, " "); ok {
+				creates[b.Schema+"."+name] = b
+			}
+		}
+	}
+	return func(b ddlBlock) bool {
+		if b.Type == "INDEX ATTACH" {
+			if parent, ok := creates[attachParent(b.SQL)]; ok {
+				return keep(parent)
+			}
+		}
+		return keep(b)
+	}
+}
+
+// attachParent is the schema-qualified, unquoted parent index of an
+// "ALTER INDEX parent ATTACH PARTITION child" statement, "" if it isn't one.
+func attachParent(sql string) string {
+	rest, ok := strings.CutPrefix(strings.TrimSpace(sql), "ALTER INDEX ")
+	if !ok {
+		return ""
+	}
+	var parts []string
+	var cur strings.Builder
+	quoted := false
+	for i := 0; i < len(rest); i++ {
+		c := rest[i]
+		switch {
+		case c == '"' && quoted && i+1 < len(rest) && rest[i+1] == '"':
+			cur.WriteByte('"')
+			i++
+		case c == '"':
+			quoted = !quoted
+		case c == '.' && !quoted:
+			parts = append(parts, cur.String())
+			cur.Reset()
+		case c == ' ' && !quoted:
+			parts = append(parts, cur.String())
+			if len(parts) != 2 {
+				return ""
+			}
+			return parts[0] + "." + parts[1]
+		default:
+			cur.WriteByte(c)
+		}
+	}
+	return ""
+}
+
 // alreadyExists reports a PostgreSQL error for creating an object that is
 // already there: a relation or index (42P07), a constraint or trigger
 // (42710), or a second primary key (42P16).
@@ -171,9 +240,10 @@ func alreadyExists(err error) bool {
 
 // ddlBlock is a parsed DDL statement from a pg_dump plain-SQL output.
 type ddlBlock struct {
-	Name string // e.g. "idx_orders_customer_id"
-	Type string // e.g. "INDEX", "FK CONSTRAINT"
-	SQL  string // the actual DDL text to execute
+	Name   string // e.g. "idx_orders_customer_id"
+	Schema string // the object's schema, from the header
+	Type   string // e.g. "INDEX", "FK CONSTRAINT"
+	SQL    string // the actual DDL text to execute
 }
 
 // parsePgDumpBlocks splits pg_dump plain-SQL output into individual DDL
@@ -184,6 +254,7 @@ type ddlBlock struct {
 func parsePgDumpBlocks(data []byte) []ddlBlock {
 	relevant := map[string]bool{
 		"INDEX": true, "UNIQUE INDEX": true,
+		"INDEX ATTACH":  true, // a partition's index joining its parent's (#320)
 		"FK CONSTRAINT": true, "CONSTRAINT": true,
 		"TRIGGER": true, "RULE": true,
 		"SEQUENCE SET": false, // skip — data-level, not schema
@@ -215,7 +286,7 @@ func parsePgDumpBlocks(data []byte) []ddlBlock {
 			flush()
 			obj, ok := parsePgDumpHeader(trimmed)
 			if ok {
-				cur = ddlBlock{Name: obj.Name, Type: obj.Type}
+				cur = ddlBlock{Name: obj.Name, Type: obj.Type, Schema: obj.Schema}
 			}
 			continue
 		}
