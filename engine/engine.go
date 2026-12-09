@@ -407,6 +407,12 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 
 		if !nativeSchema {
+			if err := e.createUserTypes(ctx, tables); err != nil {
+				return e.fail(ctx, fmt.Errorf("user-defined types: %w", err))
+			}
+			if err := e.createDefaultSequences(ctx, tables); err != nil {
+				return e.fail(ctx, fmt.Errorf("sequences used by column defaults: %w", err))
+			}
 			for _, schema := range tables {
 				if len(relationalPlan) > 0 {
 					state.ApplyPlanOverrides(&schema, relationalPlan)
@@ -622,6 +628,17 @@ func (e *Engine) Run(ctx context.Context) error {
 			e.emit(ProgressEvent{
 				Kind:          EventPostSchemaItem,
 				PostSchemaMsg: fmt.Sprintf("%-16s %d column(s) set past the copied keys", "identity:", n),
+				Timestamp:     time.Now(),
+			})
+		}
+		n, err = e.syncDefaultSequences(ctx, tables)
+		if err != nil {
+			return e.fail(ctx, err)
+		}
+		if n > 0 {
+			e.emit(ProgressEvent{
+				Kind:          EventPostSchemaItem,
+				PostSchemaMsg: fmt.Sprintf("%-16s %d set to the source's value", "sequences:", n),
 				Timestamp:     time.Now(),
 			})
 		}

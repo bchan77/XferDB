@@ -5,6 +5,10 @@ All notable changes to XferDB are documented here.
 ## [Unreleased]
 
 ### Added
+- **`sha512` masking rule** (#278). `--transform users.email=sha512`, `{"users": {"email": "sha512"}}` in
+  `transforms`, or *sha512 (mask)* in the Values tab's rule picker. It works like `sha256`, but the
+  output is the value's 128-character hex SHA-512, and a shorter `varchar(n)`/`char(n)` column is made
+  128 wide. It's text columns only, and validation applies it to the source before comparing.
 - **Reshape a table from the web UI** (#106). A table's page has a *Reshape on the way* card with
   three tabs:
   - **Rows**: the row filter (SQL, or a query document for MongoDB).
@@ -167,6 +171,49 @@ All notable changes to XferDB are documented here.
   rules weren't applied (a masked column reached the target in clear text), excluded columns were
   copied, and table and column renames were ignored. It now writes through the same path as every
   other copy.
+- **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
+  parent was read without `ONLY`, so its copy also carried every child's rows, which were then
+  copied again into the children: the target's parent held them twice and validation failed
+  (`row counts differ: source has 100000, target has 200000`). An inheritance parent is now read
+  with `ONLY`, in the copy and in validation.
+- **PostgreSQL: partitioned tables are migrated once, through their root** (#310). A partitioned
+  table was copied as its root and again as each partition. With pg_dump's schema every row
+  landed twice and the partition's primary key failed (`could not create unique index
+  "login_events_p0_pkey"`); with XferDB's schema the target got the data twice, in the root and
+  in a plain table per partition. Partitions are no longer listed as tables of their own (the
+  root reads all their rows), the root's size is its partitions', and a live migration publishes
+  their changes under the root's name (`publish_via_partition_root`, PostgreSQL 13+).
+- **PostgreSQL: tables keyed by `GENERATED ALWAYS AS IDENTITY` migrate** (#306). With pg_dump's
+  schema the target column is `ALWAYS`, as on the source, and every batch was refused
+  (`cannot insert a non-DEFAULT value into column "id"`). Inserts now say
+  `OVERRIDING SYSTEM VALUE`, so the source's keys are kept. A live migration's applied update no
+  longer sets key columns to the value they already have, which such a column also refused.
+- **PostgreSQL: tables with generated columns migrate** (#305). A table with a
+  `GENERATED ALWAYS AS (...) STORED` column failed on a PostgreSQL target: with pg_dump's schema
+  every batch was refused (`cannot insert a non-DEFAULT value into column "total"`, or with
+  `--bulk-copy` `column "total" is a generated column`), and when XferDB made the schema the
+  expression became a DEFAULT (`cannot use column reference in DEFAULT expression`). Such columns
+  are now created as generated columns and left out of the writes, so the target computes them.
+  MySQL and SQLite targets get a plain column holding the copied values, as before.
+- **PostgreSQL to PostgreSQL: columns of user-defined types migrate** (#304). When XferDB made
+  the target schema itself (no pg_dump on the server's host, or a project with exclusions,
+  transforms or renames), a column whose type is a domain, enum, composite or range failed
+  CREATE TABLE with `type "core.country_code" does not exist`. Those types (and the types they
+  use) are now created on the target first, with a domain's default, NOT NULL and checks; ones
+  the target already has are kept.
+- **PostgreSQL to PostgreSQL: columns that default to a standalone sequence migrate** (#301). A
+  default such as `nextval('audit.change_log_seq')` on a sequence the column doesn't own (not
+  serial, not identity) failed CREATE TABLE with `relation "audit.change_log_seq" does not exist`
+  whenever XferDB made the target schema itself (no pg_dump on the server's host, or a project
+  with exclusions, transforms or renames). The sequence is now created on the target first.
+  After the copy it is set to the source's value, on both paths: with pg_dump the migration
+  succeeded but left the sequence at its start, so the next insert on the target hit a duplicate
+  key.
+- **Web UI: a way back from a table's page** (#300). The table page (column types and *Reshape on
+  the way*) had only the small breadcrumb at the top, out of view by the time you reached the
+  Reshape card, so after **Save reshaping** the browser's Back button was the only way out. The
+  page header now has **← Back to tables** (*collections* for MongoDB), like the Settings page,
+  and the "Saved" message has a **Back to tables** button next to it.
 - **Resuming a crashed PostgreSQL to PostgreSQL migration no longer duplicates rows** (#288). With
   pg_dump's schema the tables get their primary keys only after the copy, so the rows a resumed
   table copied again were inserted a second time, and the resumed run then failed building the key

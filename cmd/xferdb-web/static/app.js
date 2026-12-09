@@ -2276,7 +2276,12 @@ async function renderTableDetail(id, tableName) {
     <div class="breadcrumb">
       <a href="#/">Projects</a> / <a href="#/projects/${encodeURIComponent(id)}">${esc(project.name)}</a> / ${esc(tableName)}
     </div>
-    <div class="page-header"><h1 class="mono">${esc(tableName)}</h1></div>
+    <div class="page-header">
+      <h1 class="mono">${esc(tableName)}</h1>
+      <div class="actions-row">
+        <a class="btn" id="tableBackBtn" href="#/projects/${encodeURIComponent(id)}">← Back to ${project.source_config.type === 'mongodb' ? 'collections' : 'tables'}</a>
+      </div>
+    </div>
     ${locked ? `<div class="banner info">A migration is currently ${esc(lockedStatus)} for this project — schema editing is disabled until it finishes.</div>` : ''}
     ${validationStatusBanner(validationStatus)}
     <div id="detailArea"></div>
@@ -2322,6 +2327,7 @@ function withReshapeEntry(map, table, value) {
 const transformRules = [
   ['', 'copy as is'],
   ['sha256', 'sha256 (mask)'],
+  ['sha512', 'sha512 (mask)'],
   ['null', 'null (blank)'],
   ['default', 'default: replace NULLs'],
   ['set', 'set: replace every value'],
@@ -2406,7 +2412,7 @@ async function renderReshape(area, project, tableName, locked) {
           </tbody>
         </table>
       </div>
-      <div class="hint">sha256 masks text as its hex SHA-256 (the same value always gives the same hash). Validation applies the same rules to the source before comparing.</div>
+      <div class="hint">sha256 and sha512 mask text as its hex SHA-256 (64 characters) or SHA-512 (128 characters); the same value always gives the same hash. Validation applies the same rules to the source before comparing.</div>
     </div>
     <div class="form-actions"><button type="button" class="btn primary" id="rsSaveBtn" ${dis}>Save reshaping</button></div>
     <div id="rsSaveArea"></div>
@@ -2470,7 +2476,8 @@ async function renderReshape(area, project, tableName, locked) {
         transfer_config: t,
       });
       project.transfer_config = t;
-      msg.innerHTML = `<div class="banner ok"><span>Saved. The next migration of ${esc(tableName)} uses it; tables already copied change once migrated again (with <em>Recreate schema</em> when columns, names or masked widths change).</span></div>`;
+      msg.innerHTML = `<div class="banner ok"><span>Saved. The next migration of ${esc(tableName)} uses it; tables already copied change once migrated again (with <em>Recreate schema</em> when columns, names or masked widths change).</span>
+        <a class="btn" id="rsBackLink" href="#/projects/${encodeURIComponent(project.id)}">Back to ${isMongo ? 'collections' : 'tables'}</a></div>`;
     } catch (err) {
       msg.innerHTML = errorBanner('Save failed: ' + err.message);
     }

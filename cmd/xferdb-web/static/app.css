@@ -162,6 +162,7 @@ main {
 .banner.error { background: var(--danger-bg); color: var(--danger); }
 .banner.info { background: #eff6ff; color: var(--accent); }
 .banner.ok { background: var(--ok-bg); color: var(--ok); }
+.banner .btn { white-space: nowrap; flex-shrink: 0; }
 .banner.warn { background: var(--warn-bg); color: var(--warn); }
 .schema-change {
   border: 1px solid var(--warn);
