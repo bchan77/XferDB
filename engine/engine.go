@@ -313,6 +313,8 @@ func (e *Engine) Run(ctx context.Context) error {
 		e.renames = r
 	}
 
+	tables = indexDefinitions(e.project.SourceConfig.Type, e.project.TargetConfig.Type, tables)
+
 	if len(cfg.RowFilters) > 0 {
 		if err := e.filterRows(ctx, tables, cfg.RowFilters); err != nil {
 			return e.fail(ctx, err)
@@ -407,6 +409,9 @@ func (e *Engine) Run(ctx context.Context) error {
 		}
 
 		if !nativeSchema {
+			if err := e.createExtensions(ctx); err != nil {
+				return e.fail(ctx, fmt.Errorf("extensions: %w", err))
+			}
 			if err := e.createUserTypes(ctx, tables); err != nil {
 				return e.fail(ctx, fmt.Errorf("user-defined types: %w", err))
 			}

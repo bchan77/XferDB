@@ -174,11 +174,29 @@ All notable changes to XferDB are documented here.
   `ON CONFLICT` couldn't use them. The attaches now run, each with the key or index it completes:
   with the primary keys when a resume or a YugabyteDB target adds those first, and at the same stage
   of a live migration.
+- **A resumed table copied by several workers goes on from where it stopped** (#290). With
+  `--segment-workers` above 1, a table with an integer primary key kept no checkpoint, so
+  `xferdb resume` copied it again from its first row. Each worker's key range now records its
+  progress after every batch; a resume skips the finished ranges and continues the others from
+  their last copied key. Tables without an integer primary key (copied by OFFSET) still start over.
+- **PostgreSQL → PostgreSQL without pg_dump keeps each index as the source defines it** (#311).
+  When XferDB made the schema itself (exclusions, transforms, renames, a schema plan, or no
+  pg_dump), every index became a plain btree on its columns: a gist index on a `point` column
+  failed (`data type point has no default operator class for access method "btree"`), and gin,
+  brin, hash, partial, expression and `INCLUDE` indexes became different indexes (an index on
+  expressions only was left out). The index is now created from the source's definition, with
+  renamed columns renamed in it, and the source's extensions (`pg_trgm`, `btree_gist`, …) are
+  created first; one the target can't create is logged. Other pairings keep plain indexes.
 - **A MongoDB collection copied by several workers now applies the reshape rules** (#296). With
   `--segment-workers` above 1, the `_id`-range copy wrote documents as they were read: masking
   rules weren't applied (a masked column reached the target in clear text), excluded columns were
   copied, and table and column renames were ignored. It now writes through the same path as every
   other copy.
+- **PostgreSQL without pg_dump: foreign keys of partitioned tables are created** (#318).
+  PostgreSQL gives a partitioned table's foreign key the same name on each partition, and
+  XferDB's catalog query matched constraints by name, so it read the key's columns once per
+  partition and the target refused it (`foreign key referenced-columns list must not contain
+  duplicates`). Foreign keys are now read from `pg_constraint`, one per constraint of the table.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed

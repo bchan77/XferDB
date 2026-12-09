@@ -193,6 +193,26 @@ type IndexDef struct {
 	Name    string   `json:"name"`
 	Columns []string `json:"columns"`
 	Unique  bool     `json:"unique"`
+	// Definition is a PostgreSQL index's text after its table, as
+	// pg_get_indexdef gives it: "USING gist (location)", "USING btree
+	// (lower(email)) WHERE (active)" (#311). Set by the postgres family;
+	// the engine keeps it only for a PostgreSQL to PostgreSQL migration,
+	// where the target creates the index from it (method, operator
+	// classes, expressions, INCLUDE, WITH and WHERE as on the source).
+	// Columns then lists only its plain key columns.
+	Definition string `json:"definition,omitempty"`
+	// Refs is every column the index reads, in its keys, expressions,
+	// INCLUDE and WHERE; set with Definition. Uses reads it.
+	Refs []string `json:"refs,omitempty"`
+}
+
+// Uses returns the columns the index reads: Refs when the source gave
+// them, else its key columns.
+func (ix IndexDef) Uses() []string {
+	if len(ix.Refs) > 0 {
+		return ix.Refs
+	}
+	return ix.Columns
 }
 
 // ForeignKey describes a foreign key constraint.

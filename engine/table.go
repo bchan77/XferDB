@@ -34,6 +34,11 @@ func (e *Engine) transferTable(ctx context.Context, sourceSchema adapters.TableS
 	}
 	cfg := e.project.TransferConfig
 	bw := cfg.SegmentWorkers
+	// A table an earlier run of this migration began by PK ranges goes on
+	// by them (#290), whatever the workers now.
+	if pkCol := detectIntegerPK(sourceSchema); pkCol != "" && e.resumesByPKRange(ctx, sourceSchema.Name) {
+		return e.transferTableParallelPK(ctx, sourceSchema, pkCol, max(bw, 1))
+	}
 	if bw <= 1 {
 		// Use pipelined mode if enabled (overlaps read/write for better throughput).
 		return e.transferOneReader(ctx, sourceSchema)
@@ -432,100 +437,6 @@ func (e *Engine) transferTablePipelined(ctx context.Context, sourceSchema adapte
 	return nil
 }
 
-// transferTableParallelPK splits the table by primary key range: N workers each own a
-// [pkMin, pkMax) segment and read/write independently using PK-ordered range queries.
-// No per-segment checkpointing — on crash the table restarts from scratch (safe with upsert).
-func (e *Engine) transferTableParallelPK(ctx context.Context, schema adapters.TableSchema, pkCol string, workers int) error {
-	table := schema.Name
-	cfg := e.project.TransferConfig
-
-	batchSize := cfg.BatchSize
-	if batchSize <= 0 {
-		batchSize = defaultBatchSize
-	}
-
-	// Emit EventTableCounting so the UI shows "counting..." while we get the row count.
-	now := time.Now()
-	e.emit(ProgressEvent{Kind: EventTableCounting, TableName: table, Timestamp: now})
-
-	total, err := e.source.GetRowCount(ctx, table)
-	if err != nil {
-		return fmt.Errorf("row count(%s): %w", table, err)
-	}
-
-	pkMin, pkMax, err := e.source.GetPKRange(ctx, table, pkCol)
-	if err != nil {
-		// Table is empty or PK range unavailable — fall through to offset mode.
-		return e.transferTableParallelOffset(ctx, schema, workers)
-	}
-
-	if err := e.db.UpsertTableProgress(ctx, e.migrationID, adapters.TableProgress{
-		TableName: table, Status: adapters.StatusInProgress, RowsTotal: total, StartedAt: &now,
-	}); err != nil {
-		return err
-	}
-	e.emit(ProgressEvent{Kind: EventTableStart, TableName: table, RowsTotal: total, Timestamp: time.Now()})
-
-	// Divide [pkMin, pkMax] into N equal-width ranges.
-	span := pkMax - pkMin + 1
-	segSpan := (span + int64(workers) - 1) / int64(workers) // ceiling division
-
-	var rowsWritten atomic.Int64
-	workerCtx, cancelWorkers := context.WithCancel(ctx)
-	defer cancelWorkers()
-
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var firstErr error
-
-	for i := 0; i < workers; i++ {
-		segFrom := pkMin + int64(i)*segSpan
-		segTo := segFrom + segSpan - 1
-		if segTo > pkMax {
-			segTo = pkMax
-		}
-		if segFrom > pkMax {
-			break // more workers than PK range width
-		}
-
-		wg.Add(1)
-		go func(from, to int64) {
-			defer wg.Done()
-			if err := e.transferSegmentPK(workerCtx, table, pkCol, from, to, total, &rowsWritten, batchSize); err != nil {
-				mu.Lock()
-				if firstErr == nil {
-					firstErr = err
-					cancelWorkers()
-				}
-				mu.Unlock()
-			}
-		}(segFrom, segTo)
-	}
-
-	wg.Wait()
-
-	if firstErr != nil {
-		return firstErr
-	}
-
-	done := time.Now()
-	written := rowsWritten.Load()
-	// Validation and resume go by this status, so a table whose completed
-	// write fails must fail rather than finish unrecorded (#138).
-	if err := e.db.UpsertTableProgress(ctx, e.migrationID, adapters.TableProgress{
-		TableName: table, Status: adapters.StatusCompleted,
-		RowsTotal: total, RowsTransferred: written, CompletedAt: &done,
-	}); err != nil {
-		return err
-	}
-	e.emit(ProgressEvent{
-		Kind: EventTableDone, TableName: table,
-		RowsTransferred: written, RowsTotal: total, Timestamp: done,
-	})
-	e.tableDone(table)
-	return nil
-}
-
 // transferTableParallelOffset splits the table into N offset-based segments.
 // Falls back automatically when the table has no single integer PK or when
 // OffsetFallback is set.
@@ -607,59 +518,6 @@ func (e *Engine) transferTableParallelOffset(ctx context.Context, schema adapter
 		RowsTransferred: written, RowsTotal: total, Timestamp: done,
 	})
 	e.tableDone(table)
-	return nil
-}
-
-// transferSegmentPK reads rows in the PK range [pkFrom, pkTo] (both inclusive) in batches
-// and writes them to the target. Advances pkFrom past the last seen PK after each batch.
-func (e *Engine) transferSegmentPK(ctx context.Context, table, pkCol string, pkFrom, pkTo int64, total int64, rowsWritten *atomic.Int64, batchSize int) error {
-	current := pkFrom
-	for {
-		if err := e.checkPause(ctx); err != nil {
-			return err
-		}
-
-		t0 := time.Now()
-		batch, err := e.source.ReadBatch(ctx, table, adapters.BatchOptions{
-			Limit:     batchSize,
-			PKCol:     pkCol,
-			PKMin:     current,
-			PKMax:     pkTo,
-			PKMaxIncl: true, // always inclusive — ranges are non-overlapping by construction
-		})
-		readDur := time.Since(t0)
-		if err != nil {
-			return fmt.Errorf("read pk-segment %s [%d, %d]: %w", table, current, pkTo, err)
-		}
-		if batch.Size == 0 {
-			break
-		}
-
-		t1 := time.Now()
-		if err := e.writeBatch(ctx, table, batch); err != nil {
-			return fmt.Errorf("write pk-segment %s [%d, %d]: %w", table, current, pkTo, err)
-		}
-		writeDur := time.Since(t1)
-
-		written := rowsWritten.Add(int64(batch.Size))
-		e.emit(ProgressEvent{
-			Kind:            EventBatch,
-			TableName:       table,
-			RowsTransferred: written,
-			RowsTotal:       total,
-			BatchRows:       batch.Size,
-			BatchBytes:      EstimateBatchBytes(batch.Records),
-			ReadDuration:    readDur,
-			WriteDuration:   writeDur,
-			Timestamp:       time.Now(),
-		})
-
-		// Advance past the last PK we just wrote.
-		current = batch.LastPK + 1
-		if current > pkTo {
-			break
-		}
-	}
 	return nil
 }
 
