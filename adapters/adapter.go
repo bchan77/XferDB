@@ -179,6 +179,13 @@ type ColumnDef struct {
 	// its own kind where it can, so the application's inserts still get a
 	// key after the switch-over; DefaultValue is empty for such a column.
 	Identity bool `json:"identity,omitempty"`
+	// Generated is the PostgreSQL expression of a stored generated column
+	// (GENERATED ALWAYS AS (expr) STORED, #305), set by the postgres
+	// family. A postgres-family target creates the column the same way and
+	// never writes it (the database computes it, and refuses a value);
+	// other targets get a plain column holding the copied values.
+	// DefaultValue is empty for such a column.
+	Generated string `json:"generated,omitempty"`
 }
 
 // IndexDef describes an index on a table (excluding the primary key index).
@@ -186,6 +193,26 @@ type IndexDef struct {
 	Name    string   `json:"name"`
 	Columns []string `json:"columns"`
 	Unique  bool     `json:"unique"`
+	// Definition is a PostgreSQL index's text after its table, as
+	// pg_get_indexdef gives it: "USING gist (location)", "USING btree
+	// (lower(email)) WHERE (active)" (#311). Set by the postgres family;
+	// the engine keeps it only for a PostgreSQL to PostgreSQL migration,
+	// where the target creates the index from it (method, operator
+	// classes, expressions, INCLUDE, WITH and WHERE as on the source).
+	// Columns then lists only its plain key columns.
+	Definition string `json:"definition,omitempty"`
+	// Refs is every column the index reads, in its keys, expressions,
+	// INCLUDE and WHERE; set with Definition. Uses reads it.
+	Refs []string `json:"refs,omitempty"`
+}
+
+// Uses returns the columns the index reads: Refs when the source gave
+// them, else its key columns.
+func (ix IndexDef) Uses() []string {
+	if len(ix.Refs) > 0 {
+		return ix.Refs
+	}
+	return ix.Columns
 }
 
 // ForeignKey describes a foreign key constraint.

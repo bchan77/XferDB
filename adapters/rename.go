@@ -204,6 +204,10 @@ func (r *Renames) Schema(s TableSchema) TableSchema {
 	out.Indexes = make([]IndexDef, len(s.Indexes))
 	for i, ix := range s.Indexes {
 		ix.Columns = r.columnList(src, ix.Columns)
+		if len(ix.Refs) > 0 {
+			ix.Refs = r.columnList(src, ix.Refs)
+		}
+		ix.Definition = renameInExpr(ix.Definition, r.columns[src])
 		out.Indexes[i] = ix
 	}
 	out.ForeignKeys = make([]ForeignKey, len(s.ForeignKeys))

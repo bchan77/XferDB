@@ -174,7 +174,18 @@ func (s *ChangeSource) Prepare(ctx context.Context, tables []string) (cdc.Positi
 		if s.yb {
 			names = append(names, quote(heartbeatTable))
 		}
-		if _, err := s.db.ExecContext(ctx, fmt.Sprintf(`CREATE PUBLICATION %s FOR TABLE %s`, quote(s.pub), strings.Join(names, ", "))); err != nil {
+		create := fmt.Sprintf(`CREATE PUBLICATION %s FOR TABLE %s`, quote(s.pub), strings.Join(names, ", "))
+		// A partitioned table's changes come from its partitions, which
+		// XferDB doesn't list (#310): publish them under the root's name.
+		var partitioned bool
+		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_class WHERE oid = ANY($1::regclass[]) AND relkind = 'p')`,
+			pq.Array(names)).Scan(&partitioned); err != nil {
+			return nil, fmt.Errorf("check partitioned tables: %w", err)
+		}
+		if partitioned {
+			create += ` WITH (publish_via_partition_root = true)`
+		}
+		if _, err := s.db.ExecContext(ctx, create); err != nil {
 			return nil, fmt.Errorf("create publication %s: %w", s.pub, err)
 		}
 	}

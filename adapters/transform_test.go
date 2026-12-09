@@ -15,6 +15,8 @@ func TestParseTransform(t *testing.T) {
 	}{
 		{"sha256", Transform{Kind: TransformSHA256}, ""},
 		{" SHA256 ", Transform{Kind: TransformSHA256}, ""},
+		{"SHA512", Transform{Kind: TransformSHA512}, ""},
+		{"sha512:salt", Transform{}, "takes no value"},
 		{"null", Transform{Kind: TransformNull}, ""},
 		{"default:unknown", Transform{Kind: TransformDefault, Value: "unknown"}, ""},
 		{"default:", Transform{Kind: TransformDefault, Value: ""}, ""},
@@ -79,6 +81,7 @@ func TestTransformsFor(t *testing.T) {
 	}{
 		{"id", "null", "primary key"},
 		{"n", "sha256", "text column"},
+		{"n", "sha512", "sha512 needs a text column"},
 		{"code", "null", "NOT NULL"},
 		{"code", "set:x", "unique index users_code"},
 		{"code", "default:x", "unique index"},
@@ -104,7 +107,17 @@ func TestWidenForHash(t *testing.T) {
 		"text":                  "text",
 		"nvarchar2(64)":         "nvarchar2(64)",
 	} {
-		if got := widenForHash(in); got != want {
+		if got := widenForHash(in, 64); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+	// sha512's 128 characters (#278).
+	for in, want := range map[string]string{
+		"varchar(64)":  "varchar(128)",
+		"varchar(255)": "varchar(255)",
+		"char(128)":    "char(128)",
+	} {
+		if got := widenForHash(in, hashWidth[TransformSHA512]); got != want {
 			t.Errorf("%s: got %s, want %s", in, got, want)
 		}
 	}
@@ -128,6 +141,9 @@ func TestWithTransforms(t *testing.T) {
 	got := WithTransforms(s, map[string]Transform{"email": {Kind: TransformSHA256}})
 	if got.Columns[1].Type != "varchar(64)" || s.Columns[1].Type != "varchar(20)" {
 		t.Errorf("types: got %s, original now %s", got.Columns[1].Type, s.Columns[1].Type)
+	}
+	if w := WithTransforms(s, map[string]Transform{"email": {Kind: TransformSHA512}}); w.Columns[1].Type != "varchar(128)" || len(w.ForeignKeys) != 1 {
+		t.Errorf("sha512: got %s, %d foreign keys", w.Columns[1].Type, len(w.ForeignKeys))
 	}
 	if len(got.Indexes) != 1 || len(got.ForeignKeys) != 1 || got.ForeignKeys[0].Name != "fk_user" || len(got.Checks) != 1 || got.Checks[0].Name != "ck_id" {
 		t.Errorf("got %+v", got)
@@ -159,5 +175,20 @@ func TestApplyTransforms(t *testing.T) {
 	}
 	if _, ok := r1["n"]; !ok {
 		t.Error("a missing column wasn't written as NULL")
+	}
+}
+
+func TestSHA512(t *testing.T) {
+	sha := Transform{Kind: TransformSHA512}
+	// sha512("abc"), FIPS 180-2's test vector.
+	want := "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
+	if got := sha.Apply("abc"); got != want {
+		t.Errorf("sha512(abc) = %v", got)
+	}
+	if got := sha.Apply([]byte("abc")); got != want {
+		t.Errorf("sha512([]byte abc) = %v", got)
+	}
+	if sha.Apply(nil) != nil {
+		t.Errorf("NULL hashed")
 	}
 }

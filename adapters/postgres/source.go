@@ -22,6 +22,9 @@ type Source struct {
 	keyCols map[string][]string // table -> primary key columns, for keyset paging
 
 	filters adapters.RowFilters // #106; set before any read
+
+	parentMu sync.Mutex
+	parents  map[string]bool // table -> a plain table with inheritance children (#313)
 }
 
 // SetRowFilters implements adapters.RowFilterSource: rows are read from a
@@ -29,8 +32,41 @@ type Source struct {
 func (s *Source) SetRowFilters(f adapters.RowFilters) { s.filters = f }
 
 // rel is what a query reads table's rows from: the table, or the rows its
-// row filter matches.
-func (s *Source) rel(table string) string { return s.filters.From(table, qualify(table)) }
+// row filter matches. An inheritance parent is read with ONLY (#313): its
+// children are tables of their own, and without ONLY the parent's reads
+// would return their rows too, copying them twice. A partitioned table
+// (#310) is read whole: its rows are all in its partitions.
+func (s *Source) rel(table string) string {
+	ref := qualify(table)
+	if s.inheritanceParent(table) {
+		ref = "ONLY " + ref
+	}
+	return s.filters.From(table, ref)
+}
+
+// inheritanceParent reports whether table is a plain table that other
+// tables inherit from, asking the catalog once per table. A table the
+// lookup can't place is read as before.
+func (s *Source) inheritanceParent(table string) bool {
+	s.parentMu.Lock()
+	defer s.parentMu.Unlock()
+	if p, ok := s.parents[table]; ok {
+		return p
+	}
+	var parent bool
+	err := s.db.QueryRowContext(context.Background(), `
+		SELECT c.relkind = 'r' AND c.relhassubclass
+		  AND EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhparent = c.oid)
+		FROM pg_class c WHERE c.oid = to_regclass($1)`, qualify(table)).Scan(&parent)
+	if err != nil {
+		return false // not cached: a later read asks again
+	}
+	if s.parents == nil {
+		s.parents = map[string]bool{}
+	}
+	s.parents[table] = parent
+	return parent
+}
 
 func NewSource() adapters.SourceAdapter {
 	return &Source{}

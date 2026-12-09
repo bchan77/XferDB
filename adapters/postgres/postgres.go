@@ -145,6 +145,11 @@ func listTables(ctx context.Context, db *sql.DB, all bool) (names, dotted []stri
 		SELECT table_schema, table_name, table_schema = current_schema()
 		FROM information_schema.tables
 		WHERE table_type = 'BASE TABLE' AND `+filter+`
+		  -- A partition is migrated through its root (#310): reading the root
+		  -- returns every partition's rows, and listing both copied them twice.
+		  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c
+		    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+		    WHERE n.nspname = table_schema AND c.relname = table_name AND c.relispartition)
 		ORDER BY table_schema <> current_schema(), table_schema, table_name`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("postgres list tables: %w", err)
@@ -264,7 +269,10 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 			pg_catalog.format_type(a.atttypid, a.atttypmod),
 			CASE WHEN a.attnotnull THEN 'NO' ELSE 'YES' END,
 			pg_catalog.pg_get_expr(d.adbin, d.adrelid),
-			pg_catalog.pg_get_serial_sequence(format('%I.%I', `+schemaExpr(2)+`, $1::text), a.attname) IS NOT NULL
+			pg_catalog.pg_get_serial_sequence(format('%I.%I', `+schemaExpr(2)+`, $1::text), a.attname) IS NOT NULL,
+			-- attgenerated is PostgreSQL 12+ (YugabyteDB 2.x is 11): read
+			-- through to_jsonb, NULL where the column doesn't exist.
+			COALESCE(to_jsonb(a) ->> 'attgenerated', '') = 's'
 		FROM pg_catalog.pg_attribute a
 		LEFT JOIN pg_catalog.pg_attrdef d
 			ON d.adrelid = a.attrelid AND d.adnum = a.attnum
@@ -280,13 +288,14 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 	schema := &adapters.TableSchema{Name: name}
 	for colRows.Next() {
 		var (
-			name     string
-			dataType string
-			nullable string
-			dfltVal  sql.NullString
-			identity bool
+			name      string
+			dataType  string
+			nullable  string
+			dfltVal   sql.NullString
+			identity  bool
+			generated bool
 		)
-		if err := colRows.Scan(&name, &dataType, &nullable, &dfltVal, &identity); err != nil {
+		if err := colRows.Scan(&name, &dataType, &nullable, &dfltVal, &identity, &generated); err != nil {
 			return nil, err
 		}
 		col := adapters.ColumnDef{
@@ -299,7 +308,11 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 			// its default isn't passed on (#194).
 			Identity: identity,
 		}
-		if dfltVal.Valid && !identity {
+		if generated && dfltVal.Valid {
+			// pg_attrdef holds a generated column's expression, not a
+			// default (#305).
+			col.Generated = dfltVal.String
+		} else if dfltVal.Valid && !identity {
 			col.DefaultValue = &dfltVal.String
 			col.DefaultDialect = adapters.DialectPostgres
 		}
@@ -331,22 +344,31 @@ func getSchema(ctx context.Context, db *sql.DB, name string) (*adapters.TableSch
 }
 
 // getIndexes returns non-primary-key indexes for a table using pg catalog tables.
+// Columns is an index's plain key columns, in order; Definition (#311) is
+// its pg_get_indexdef text from USING on, and Refs every column it reads
+// (keys, expressions, INCLUDE, WHERE, from pg_depend), so an index on
+// expressions only is reported too.
 func getIndexes(ctx context.Context, db *sql.DB, schemaName, table string) ([]adapters.IndexDef, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 		    i.relname AS index_name,
 		    ix.indisunique AS is_unique,
-		    string_agg(a.attname, ',' ORDER BY k.pos) AS columns
+		    COALESCE((SELECT string_agg(a.attname, ',' ORDER BY k.pos)
+		      FROM generate_subscripts(ix.indkey, 1) AS k(pos)
+		      JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.pos]
+		      WHERE ix.indkey[k.pos] != 0 AND k.pos < ix.indnkeyatts), '') AS columns,
+		    pg_get_indexdef(ix.indexrelid) AS def,
+		    COALESCE((SELECT string_agg(DISTINCT a.attname, ',')
+		      FROM pg_depend d
+		      JOIN pg_attribute a ON a.attrelid = d.refobjid AND a.attnum = d.refobjsubid
+		      WHERE d.classid = 'pg_class'::regclass AND d.objid = ix.indexrelid
+		        AND d.refclassid = 'pg_class'::regclass AND d.refobjid = t.oid AND d.refobjsubid > 0), '') AS refs
 		FROM pg_class t
 		JOIN pg_index ix ON ix.indrelid = t.oid
 		JOIN pg_class i ON i.oid = ix.indexrelid
 		JOIN pg_namespace n ON n.oid = t.relnamespace
-		JOIN generate_subscripts(ix.indkey, 1) AS k(pos) ON true
-		JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = ix.indkey[k.pos]
-		WHERE n.nspname = `+schemaExpr(2)+` AND t.relname = $1 AND t.relkind = 'r'
+		WHERE n.nspname = `+schemaExpr(2)+` AND t.relname = $1 AND t.relkind IN ('r', 'p')
 		AND NOT ix.indisprimary
-		AND ix.indkey[k.pos] != 0
-		GROUP BY i.relname, ix.indisunique
 		ORDER BY i.relname`, table, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("postgres indexes(%s): %w", table, err)
@@ -355,42 +377,65 @@ func getIndexes(ctx context.Context, db *sql.DB, schemaName, table string) ([]ad
 
 	var result []adapters.IndexDef
 	for rows.Next() {
-		var name, colCSV string
+		var name, colCSV, def, refCSV string
 		var unique bool
-		if err := rows.Scan(&name, &unique, &colCSV); err != nil {
+		if err := rows.Scan(&name, &unique, &colCSV, &def, &refCSV); err != nil {
 			return nil, err
 		}
-		result = append(result, adapters.IndexDef{
-			Name:    name,
-			Columns: strings.Split(colCSV, ","),
-			Unique:  unique,
-		})
+		ix := adapters.IndexDef{Name: name, Unique: unique, Definition: indexTail(def)}
+		if colCSV != "" {
+			ix.Columns = strings.Split(colCSV, ",")
+		}
+		if refCSV != "" {
+			ix.Refs = strings.Split(refCSV, ",")
+		}
+		if len(ix.Columns) == 0 && ix.Definition == "" {
+			continue // nothing a target could build
+		}
+		result = append(result, ix)
 	}
 	return result, rows.Err()
 }
 
+// indexTail returns pg_get_indexdef's text from " USING " on: what follows
+// "CREATE [UNIQUE] INDEX name ON [ONLY] table". Empty if it isn't there.
+func indexTail(def string) string {
+	if i := strings.Index(def, " USING "); i >= 0 {
+		return def[i+1:]
+	}
+	return ""
+}
+
 // getForeignKeys returns foreign key constraints for a table. A referenced
 // table outside the connection's own schema is named "schema.table".
+// Read from pg_constraint (#318): information_schema joins constraints by
+// name, and PostgreSQL gives a partitioned table's foreign key the same
+// name on each of its partitions, so the columns came back once per
+// partition. Clones PostgreSQL makes for partitions (conparentid set; read
+// through to_jsonb, for servers without the column) are left out.
 func getForeignKeys(ctx context.Context, db *sql.DB, schemaName, table string) ([]adapters.ForeignKey, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT
-		    rc.constraint_name,
-		    kcu.column_name,
-		    CASE WHEN ccu.table_schema = current_schema() THEN ccu.table_name
-		         ELSE ccu.table_schema || '.' || ccu.table_name END AS ref_table,
-		    ccu.column_name AS ref_column,
-		    rc.update_rule,
-		    rc.delete_rule
-		FROM information_schema.referential_constraints rc
-		JOIN information_schema.key_column_usage kcu
-		    ON kcu.constraint_name = rc.constraint_name
-		   AND kcu.constraint_schema = rc.constraint_schema
-		JOIN information_schema.constraint_column_usage ccu
-		    ON ccu.constraint_name = rc.unique_constraint_name
-		   AND ccu.constraint_schema = rc.unique_constraint_schema
-		WHERE rc.constraint_schema = `+schemaExpr(2)+`
-		AND kcu.table_name = $1
-		ORDER BY rc.constraint_name, kcu.ordinal_position`, table, schemaName)
+		    c.conname,
+		    a.attname,
+		    CASE WHEN rn.nspname = current_schema() THEN rt.relname
+		         ELSE rn.nspname || '.' || rt.relname END AS ref_table,
+		    ra.attname,
+		    CASE c.confupdtype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT'
+		         WHEN 'r' THEN 'RESTRICT' ELSE 'NO ACTION' END,
+		    CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT'
+		         WHEN 'r' THEN 'RESTRICT' ELSE 'NO ACTION' END
+		FROM pg_constraint c
+		JOIN pg_class t ON t.oid = c.conrelid
+		JOIN pg_namespace n ON n.oid = t.relnamespace
+		JOIN pg_class rt ON rt.oid = c.confrelid
+		JOIN pg_namespace rn ON rn.oid = rt.relnamespace
+		CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(col, refcol, pos)
+		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.col
+		JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.refcol
+		WHERE c.contype = 'f' AND n.nspname = `+schemaExpr(2)+` AND t.relname = $1
+		  AND COALESCE((to_jsonb(c) ->> 'conparentid')::oid, 0) = 0
+		ORDER BY c.conname, k.pos`, table, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("postgres foreign keys(%s): %w", table, err)
 	}
