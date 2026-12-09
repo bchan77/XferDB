@@ -222,6 +222,13 @@ All notable changes to XferDB are documented here.
   comparison (`xferdb summary --refresh`). A server older than the field is waited on as before.
   The web UI's *Summary* card, which showed "Comparing the source and target…" for good, says
   no comparison was taken and stops asking.
+- **MySQL/MariaDB: a table copied with one reader pages by primary key, not OFFSET** (#323). With one
+  segment worker (the default), each batch was read with `LIMIT n OFFSET m` and no `ORDER BY`, so every
+  page re-read all the rows before it, and rows had no fixed order between pages. A table whose primary
+  key is integer or `char`/`varchar` columns, composite keys included, is now read by key range in key
+  order, and its checkpoints hold the last key. Other keys (decimal, temporal, binary) and tables with
+  no primary key still page by OFFSET. 2.5M rows from MySQL 8.4 to PostgreSQL 17 took 29 s instead of
+  6 min 59 s.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed
