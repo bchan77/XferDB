@@ -11,13 +11,15 @@ func TestPgDumpSchemaArgs(t *testing.T) {
 	pg := func(schema string) adapters.ConnectionConfig {
 		return adapters.ConnectionConfig{Type: "postgres", Schema: schema}
 	}
+	// A whole-database dump leaves out the server image's schemas (#317).
+	platform := []string{`--exclude-schema="metric_helpers"`, `--exclude-schema="user_management"`}
 	for _, c := range []struct {
 		src, tgt string
 		args     []string
 		ok       bool
 	}{
-		{"", "", nil, true},       // all schemas into the same layout
-		{"", "public", nil, true}, // public is the default own schema
+		{"", "", platform, true},       // all schemas into the same layout
+		{"", "public", platform, true}, // public is the default own schema
 		{"loadtest", "loadtest", []string{`--schema="loadtest"`}, true},
 		{`we"ird`, `we"ird`, []string{`--schema="we""ird"`}, true},
 		{"loadtest", "", nil, false}, // bare names would land in public

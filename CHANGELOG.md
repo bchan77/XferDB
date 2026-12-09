@@ -197,6 +197,13 @@ All notable changes to XferDB are documented here.
   XferDB's catalog query matched constraints by name, so it read the key's columns once per
   partition and the target refused it (`foreign key referenced-columns list must not contain
   duplicates`). Foreign keys are now read from `pg_constraint`, one per constraint of the table.
+- **PostgreSQL: the server image's own schemas are no longer migrated as data** (#317). Spilo and
+  the KubeBlocks images built on it make `metric_helpers` (bloat and `pg_stat_statements` views)
+  and `user_management` in every database. A whole-database source copied their tables, the
+  pg_dump schema copy tried to recreate them over the target image's own version, and the
+  source/target comparison reported their views as missing on the target. Like `pg_catalog`, they
+  are now left out of the table listing, the object comparison on both sides and pg_dump
+  (`--exclude-schema`). A connection whose schema is set to one of them still migrates it.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed

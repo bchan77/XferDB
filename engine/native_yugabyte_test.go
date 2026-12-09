@@ -28,7 +28,7 @@ func TestPgConnStrYugabyte(t *testing.T) {
 func TestPgDumpSchemaArgsYugabyte(t *testing.T) {
 	src := adapters.ConnectionConfig{Type: "yugabyte"}
 	args, ok := pgDumpSchemaArgs(src, adapters.ConnectionConfig{Type: "yugabyte"})
-	if !ok || len(args) != 1 || args[0] != "--exclude-table=*.xferdb_heartbeat" {
+	if !ok || len(args) == 0 || args[len(args)-1] != "--exclude-table=*.xferdb_heartbeat" {
 		t.Fatalf("args = %v, %v", args, ok)
 	}
 	src.Schema = "s"

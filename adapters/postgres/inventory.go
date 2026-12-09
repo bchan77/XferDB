@@ -27,7 +27,7 @@ func inventory(ctx context.Context, db *sql.DB, all bool) (*adapters.Inventory, 
 	inScope := "n.nspname = current_schema()"
 	if all {
 		inScope = `n.nspname NOT IN ('pg_catalog', 'information_schema', '` + changeStateSchema + `')
-			AND n.nspname NOT LIKE 'pg\_%'`
+			AND n.nspname NOT LIKE 'pg\_%' AND ` + notPlatform("n.nspname")
 	}
 	// name qualifies col the way listTables names a table.
 	name := func(col string) string {
