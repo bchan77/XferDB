@@ -204,7 +204,9 @@ func (e *Engine) transferTableSegments(ctx context.Context, schema adapters.Tabl
 				return err
 			}
 			t1 := time.Now()
-			if err := e.target.WriteBatch(workerCtx, table, batch); err != nil {
+			// Through writeBatch, like every other copy path: it leaves out
+			// excluded columns, applies transforms and renames.
+			if err := e.writeBatch(workerCtx, table, batch); err != nil {
 				return fmt.Errorf("write segment %d of %s: %w", c.Index+1, table, err)
 			}
 			writeDur := time.Since(t1)

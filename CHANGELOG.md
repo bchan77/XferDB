@@ -166,6 +166,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **A MongoDB collection copied by several workers now applies the reshape rules** (#296). With
+  `--segment-workers` above 1, the `_id`-range copy wrote documents as they were read: masking
+  rules weren't applied (a masked column reached the target in clear text), excluded columns were
+  copied, and table and column renames were ignored. It now writes through the same path as every
+  other copy.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed
