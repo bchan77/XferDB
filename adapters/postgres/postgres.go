@@ -408,26 +408,34 @@ func indexTail(def string) string {
 
 // getForeignKeys returns foreign key constraints for a table. A referenced
 // table outside the connection's own schema is named "schema.table".
+// Read from pg_constraint (#318): information_schema joins constraints by
+// name, and PostgreSQL gives a partitioned table's foreign key the same
+// name on each of its partitions, so the columns came back once per
+// partition. Clones PostgreSQL makes for partitions (conparentid set; read
+// through to_jsonb, for servers without the column) are left out.
 func getForeignKeys(ctx context.Context, db *sql.DB, schemaName, table string) ([]adapters.ForeignKey, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT
-		    rc.constraint_name,
-		    kcu.column_name,
-		    CASE WHEN ccu.table_schema = current_schema() THEN ccu.table_name
-		         ELSE ccu.table_schema || '.' || ccu.table_name END AS ref_table,
-		    ccu.column_name AS ref_column,
-		    rc.update_rule,
-		    rc.delete_rule
-		FROM information_schema.referential_constraints rc
-		JOIN information_schema.key_column_usage kcu
-		    ON kcu.constraint_name = rc.constraint_name
-		   AND kcu.constraint_schema = rc.constraint_schema
-		JOIN information_schema.constraint_column_usage ccu
-		    ON ccu.constraint_name = rc.unique_constraint_name
-		   AND ccu.constraint_schema = rc.unique_constraint_schema
-		WHERE rc.constraint_schema = `+schemaExpr(2)+`
-		AND kcu.table_name = $1
-		ORDER BY rc.constraint_name, kcu.ordinal_position`, table, schemaName)
+		    c.conname,
+		    a.attname,
+		    CASE WHEN rn.nspname = current_schema() THEN rt.relname
+		         ELSE rn.nspname || '.' || rt.relname END AS ref_table,
+		    ra.attname,
+		    CASE c.confupdtype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT'
+		         WHEN 'r' THEN 'RESTRICT' ELSE 'NO ACTION' END,
+		    CASE c.confdeltype WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'd' THEN 'SET DEFAULT'
+		         WHEN 'r' THEN 'RESTRICT' ELSE 'NO ACTION' END
+		FROM pg_constraint c
+		JOIN pg_class t ON t.oid = c.conrelid
+		JOIN pg_namespace n ON n.oid = t.relnamespace
+		JOIN pg_class rt ON rt.oid = c.confrelid
+		JOIN pg_namespace rn ON rn.oid = rt.relnamespace
+		CROSS JOIN LATERAL unnest(c.conkey, c.confkey) WITH ORDINALITY AS k(col, refcol, pos)
+		JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.col
+		JOIN pg_attribute ra ON ra.attrelid = c.confrelid AND ra.attnum = k.refcol
+		WHERE c.contype = 'f' AND n.nspname = `+schemaExpr(2)+` AND t.relname = $1
+		  AND COALESCE((to_jsonb(c) ->> 'conparentid')::oid, 0) = 0
+		ORDER BY c.conname, k.pos`, table, schemaName)
 	if err != nil {
 		return nil, fmt.Errorf("postgres foreign keys(%s): %w", table, err)
 	}

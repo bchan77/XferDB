@@ -80,8 +80,8 @@ func AcceptSchemaChange(dir string, seq uint64) error {
 	return writeFileAtomic(filepath.Join(dir, "schema.accepted"), []byte(strconv.FormatUint(seq, 10)+"\n"))
 }
 
-// schemaAccepted reads what AcceptSchemaChange wrote; 0 when nothing.
-func schemaAccepted(dir string) uint64 {
+// SchemaAccepted reads what AcceptSchemaChange wrote; 0 when nothing.
+func SchemaAccepted(dir string) uint64 {
 	b, err := os.ReadFile(filepath.Join(dir, "schema.accepted"))
 	if err != nil {
 		return 0
@@ -220,7 +220,7 @@ func runApply(ctx context.Context, dir string, spec *Spec, st Status) error {
 	opts := spec.Apply
 	opts.RemoveApplied = true
 	a := &cdc.Applier{Stream: spec.MigrationID, Dir: QueueDir(dir), Target: ap, Opts: opts,
-		SchemaAccepted: func() uint64 { return schemaAccepted(dir) },
+		SchemaAccepted: func() uint64 { return SchemaAccepted(dir) },
 		ActivityFile:   filepath.Join(dir, "activity.json")}
 	refetch, closeSrc, err := sourceRefetch(ctx, spec.Source)
 	if err != nil {
