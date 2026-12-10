@@ -331,6 +331,9 @@ func (h *MigrationsHandler) launch(mig *adapters.Migration, p *adapters.Project,
 		perTable = h.Validations.beginPerTable(migrationID, p, validationLevel, p.TransferConfig.ValidationSample, effectiveTableWorkers, migLog)
 		eng.OnTableDone(perTable.tableDone)
 	}
+	// The run's summary is coming from here on; a live run's snapshot
+	// that succeeds hands it to the cutover, which marks it again.
+	markSummaryPending(migrationID)
 	go func() {
 		defer func() {
 			cancel()
@@ -344,6 +347,8 @@ func (h *MigrationsHandler) launch(mig *adapters.Migration, p *adapters.Project,
 			h.afterLiveSnapshot(migrationID, p, err, migLog)
 			if err != nil {
 				captureSummaryAfter(h.DB, migrationID, p, migLog)
+			} else {
+				clearSummaryPending(migrationID)
 			}
 			return
 		}

@@ -3431,7 +3431,10 @@ function summaryCardHTML(s, refreshing) {
 
   const o = s.objects;
   let objects;
-  if (!o) {
+  if (!o && s.objects_pending === false) {
+    // The server isn't taking one: a run its restart interrupted (#285).
+    objects = `<div class="hint" style="margin-top:10px;">No source/target comparison was taken for this run; <em>Compare again</em> takes one.</div>`;
+  } else if (!o) {
     objects = `<div class="hint" style="margin-top:10px;"><span class="spinner"></span> Comparing the source and target…</div>`;
   } else {
     const notSelected = (o.objects || []).reduce((n, x) => n + (x.not_selected || 0), 0);
@@ -3479,7 +3482,7 @@ function mountSummaryCard(el, migId) {
       const s = await api.getSummary(migId);
       if (stopped) return;
       draw(s);
-      if (!s.objects && ++tries < 40) timer = setTimeout(load, 3000);
+      if (!s.objects && s.objects_pending !== false && ++tries < 40) timer = setTimeout(load, 3000);
     } catch (err) {
       if (!stopped) el.innerHTML = '';
     }
