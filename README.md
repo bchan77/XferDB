@@ -8,10 +8,10 @@
 
 | Database | Source | Target | Tested Versions |
 |----------|--------|--------|-----------------|
-| PostgreSQL | ✅ | ✅ | 14, 15, 16, 17 |
+| PostgreSQL | ✅ | ✅ | Source 14, 15, 16, 17; target 15, 16, 17 (14 reached end of life on 2026-11-12, so it's deprecated as a target) |
 | YugabyteDB | ✅ | ✅ | 2025.2, 2026.1 (type `yugabyte`; live migration source too) |
-| MySQL | ✅ | ✅ | 8.0, 8.4, 9.7, 26.7 |
-| MariaDB | ✅ | ✅ | 11.4 (type `mariadb`, `mariadb://`; the MySQL adapter; see [MariaDB](#mariadb)) |
+| MySQL | ✅ | ✅ | Source 8.0, 8.4, 9.7; target 8.4 (8.0 reached end of life in April 2026: source only) |
+| MariaDB | ✅ | ✅ | Source 10.11, 11.4; target 11.4 (type `mariadb`, `mariadb://`; the MySQL adapter; see [MariaDB](#mariadb)) |
 | SQLite | ✅ | ✅ | 3.x |
 | MongoDB | ✅ | 🔜 | 6.0, 7.0, 8.0, 8.2, 8.3 (live migration source too: replica set or sharded cluster) |
 | Oracle | ✅ | — | 21c, 23ai (type `oracle`; 12c+ expected to work; live migration source too; see [Oracle](#oracle)) |
@@ -38,29 +38,36 @@ Where MariaDB differs from MySQL:
 
 ### Tested Migration Paths
 
-Most of these are the pairs covered by the automated compatibility matrix (75 cases against real
-Postgres/MySQL/MongoDB/YugabyteDB instances in Kubernetes, run on every push/PR touching Go code — see
-[`XferDB-jenkins`](https://gitea.homelab.local/nextdevops/XferDB-jenkins)). Every case also
-validates the result (L2, below), and each target has at least one case exercising
+Most of these are the pairs covered by the automated compatibility matrix: 85 cases against real
+PostgreSQL, MySQL, MariaDB, MongoDB, YugabyteDB and Oracle instances in Kubernetes (see
+[`XferDB-jenkins`](https://gitea.homelab.local/nextdevops/XferDB-jenkins)). The matrix runs every
+night with a 1,000,000-row base, except 18 of the MySQL/MongoDB → PostgreSQL version pairs, which
+run on Sundays only; a pull request that changes Go code runs a smaller smoke matrix. Every case
+also validates the result (L2, below), and each target has at least one case exercising
 `--bulk-copy`'s write path, not just the default one. Rows noted "manually verified" aren't
 automated yet.
 
 | Source | Target | Status |
 |--------|--------|--------|
-| MongoDB (6.0, 7.0, 8.0, 8.2, 8.3) | PostgreSQL (14, 15, 16, 17) | ✅ Tested — 26 cases (incl. polymorphic/compound `_id`, nested documents, and live migrations from an 8.0 replica set and a 7.0 sharded cluster) |
+| MongoDB (6.0, 7.0, 8.0, 8.2, 8.3) | PostgreSQL (15, 16, 17) | ✅ Tested — 23 cases (incl. polymorphic/compound `_id`, nested documents, and live migrations from an 8.0 replica set and a 7.0 sharded cluster) |
+| MongoDB 6.0 | MySQL 8.4, SQLite | ✅ Tested — 2 cases (live migrations from a replica set and a sharded cluster) |
 | MongoDB (7.0, 8.0) | YugabyteDB 2026.1 | ✅ Tested — 2 cases (live migrations from a 7.0 replica set and an 8.0 sharded cluster) |
-| MySQL (8.0, 8.4, 9.7, 26.7) | PostgreSQL (14, 15, 16, 17) | ✅ Tested — 18 cases |
-| PostgreSQL (14, 15, 16, 17) | PostgreSQL (14, 15, 16, 17) | ✅ Tested — 10 cases |
-| PostgreSQL (14, 17) | MySQL 8.4 | ✅ Tested — 4 cases |
+| MySQL (8.0, 8.4, 9.7) | PostgreSQL (15, 16, 17) | ✅ Tested — 12 cases |
+| MySQL 9.7 | SQLite | ✅ Tested — 2 cases |
+| MySQL 9.7 | MySQL 8.4, MariaDB 11.4 | ✅ Tested — 2 cases |
+| MariaDB (10.11, 11.4) | PostgreSQL 17 | ✅ Tested — 3 cases |
+| MariaDB 11.4 | MySQL 8.4, MariaDB 11.4 | ✅ Tested — 2 cases |
+| PostgreSQL (14, 15, 16, 17) | PostgreSQL (15, 16, 17) | ✅ Tested — 11 cases |
+| PostgreSQL (14, 17) | MySQL 8.4 | ✅ Tested — 5 cases |
+| PostgreSQL 17 | MariaDB 11.4 | ✅ Tested — 3 cases |
 | PostgreSQL (15, 17) | SQLite | ✅ Tested — 4 cases |
-| MySQL 26.7 | SQLite | ✅ Tested — 2 cases |
-| MySQL 26.7 | MySQL 8.4 | ✅ Tested — 1 case |
+| PostgreSQL (16, 17) | YugabyteDB (2025.2, 2026.1) | ✅ Tested — 2 cases |
 | YugabyteDB (2025.2, 2026.1) | PostgreSQL 17 | ✅ Tested — 2 cases |
 | YugabyteDB (2025.2, 2026.1) | SQLite | ✅ Tested — 2 cases (incl. a live migration from 2026.1) |
 | YugabyteDB (2025.2, 2026.1) | YugabyteDB 2026.1 | ✅ Tested — 2 cases (incl. a live migration from 2025.2); also manually verified with a 1.2M-row table validated at L2 |
-| PostgreSQL (16, 17) | YugabyteDB (2025.2, 2026.1) | ✅ Tested — 2 cases |
+| Oracle (21c, 23ai) | PostgreSQL 17 | ✅ Tested — 3 cases (incl. a live migration from 23ai); also the `e2e` test `TestOracleSource` (L3 validation on every table) |
+| Oracle (21c, 23ai) | MySQL 8.4, SQLite | ✅ Tested — 3 cases (incl. a live migration from 21c) |
 | SQLite | PostgreSQL | Implemented; not yet covered by the automated compatibility matrix or an e2e test |
-| Oracle (21c, 23ai) | PostgreSQL 17, MySQL 8.4, SQLite | ✅ Tested by the `e2e` test `TestOracleSource` (L3 validation on every table); matrix cases are on their way |
 
 ---
 
