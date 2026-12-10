@@ -150,6 +150,11 @@ All notable changes to XferDB are documented here.
   can't be read through `mongos` (#187).
 
 ### Changed
+- **README: supported and tested versions match the compatibility matrix** (#292). PostgreSQL 14 is
+  deprecated as a target (end of life 2026-11-12) and stays supported as a source. MySQL lists source
+  8.0, 8.4 and 9.7 and target 8.4. The 26.7 Innovation release is gone (end of life 2026-10-20), and
+  8.0 is source only. MariaDB 10.11 is listed as a source, and the tested-pairs table has the
+  matrix's 85 cases, including the MariaDB and Oracle ones.
 - **One copy of the size and key helpers** (#276, step 1). The byte-size formatter that the five
   adapters, the support bundle, the live manager and the CLI each kept is now the `units` package,
   and the SQL sources' `pkInt64` is `adapters.PKInt64`. That's 10 copies and about 210 lines fewer.
