@@ -166,6 +166,14 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL: a foreign key referencing a partitioned table no longer fails** (#320). With pg_dump
+  making the schema, the post-data step left out pg_dump's `INDEX ATTACH` statements, which attach each
+  partition's index to the partitioned table's. Without them the partitioned table's primary key and
+  unique indexes stayed invalid, so a foreign key referencing it failed with
+  `there is no unique constraint matching given keys for referenced table` (42830), and
+  `ON CONFLICT` couldn't use them. The attaches now run, each with the key or index it completes:
+  with the primary keys when a resume or a YugabyteDB target adds those first, and at the same stage
+  of a live migration.
 - **A resumed table copied by several workers goes on from where it stopped** (#290). With
   `--segment-workers` above 1, a table with an integer primary key kept no checkpoint, so
   `xferdb resume` copied it again from its first row. Each worker's key range now records its
