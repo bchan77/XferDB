@@ -204,6 +204,16 @@ All notable changes to XferDB are documented here.
   source/target comparison reported their views as missing on the target. Like `pg_catalog`, they
   are now left out of the table listing, the object comparison on both sides and pg_dump
   (`--exclude-schema`). A connection whose schema is set to one of them still migrates it.
+- **The estimate checks statistics that call a table small** (#291). Statistics can be far
+  behind the table: a server started on a restored data directory, or a bulk load InnoDB or
+  autovacuum hasn't re-analysed yet. In nightly #661 a MySQL table of 50,000 rows was estimated at
+  18. Statistics under 10,000 rows are now checked with a count that reads at most 10,001 rows
+  (`adapters.BoundedCounter`, MySQL/MariaDB and the PostgreSQL family). Under that, the count is
+  used (`rows_from: count`); at it, the table is counted in full. Statistics found out of date add
+  a `stale_statistics` warning, and their bytes are dropped as just as old. Large tables keep
+  their statistics alone. On k8s (MySQL 8.4, PostgreSQL 17) a 50,000-row table with statistics
+  saying 18 was estimated at 18 on main and at 50,000, with the warning, on this branch, for
+  about 50 ms more.
 - **PostgreSQL: a table other tables `INHERITS` from no longer gets their rows** (#313). The
   parent was read without `ONLY`, so its copy also carried every child's rows, which were then
   copied again into the children: the target's parent held them twice and validation failed

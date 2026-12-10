@@ -59,6 +59,7 @@ const (
 	WarnNoPK       = "no_pk"
 	WarnLargeTable = "large_table"
 	WarnSizeError  = "size_unavailable"
+	WarnStaleStats = "stale_statistics"
 )
 
 // Table is one table's size.
@@ -114,6 +115,44 @@ type Input struct {
 	Now func() time.Time
 }
 
+// smallTableRows: statistics under this many rows are checked with a
+// bounded count (#291). In nightly #661 a MySQL table of 50,000 rows had
+// statistics saying 18; a bounded count of 10,001 rows costs milliseconds.
+const smallTableRows = 10000
+
+// checkSmall counts a table its statistics call small, up to
+// smallTableRows+1 rows. It returns the exact count when the table really
+// is under that, -1 when it is bigger (the statistics are stale: count it
+// in full), and false when the source can't count that way or the count
+// failed (keep the statistics).
+func checkSmall(ctx context.Context, src adapters.SourceAdapter, table string) (int64, bool) {
+	bc, ok := src.(adapters.BoundedCounter)
+	if !ok {
+		return 0, false
+	}
+	n, err := bc.CountUpTo(ctx, table, smallTableRows+1)
+	if err != nil {
+		return 0, false
+	}
+	if n > smallTableRows {
+		return -1, true
+	}
+	return n, true
+}
+
+// stale says a bounded count (-1: over smallTableRows) shows statistics
+// out of date, beyond the few percent InnoDB's sampling is normally off by.
+func stale(statistics, count int64) bool {
+	if count < 0 {
+		return true
+	}
+	d := count - statistics
+	if d < 0 {
+		d = -d
+	}
+	return d > 100 && d > statistics/2
+}
+
 // Run makes the estimate.
 func Run(ctx context.Context, in Input) (*Result, error) {
 	now := in.Now
@@ -133,9 +172,26 @@ func Run(ctx context.Context, in Input) (*Result, error) {
 				return nil, ctx.Err()
 			}
 		}
-		if size.Rows >= 0 {
+		counted, statRows := false, int64(-1)
+		if size.Rows >= 0 && size.Rows < smallTableRows {
+			// Statistics calling a table small may be stale (#291): check
+			// them with a count that reads at most smallTableRows+1 rows.
+			if n, ok := checkSmall(ctx, in.Source, ts.Name); ok {
+				if stale(size.Rows, n) {
+					statRows = size.Rows
+					size.Bytes = -1 // as old as the row count beside it
+				}
+				size.Rows, counted = n, n >= 0
+			} else if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
+		switch {
+		case counted:
+			t.Rows, t.RowsFrom = size.Rows, FromCount
+		case size.Rows >= 0:
 			t.Rows, t.RowsFrom = size.Rows, FromStatistics
-		} else {
+		default:
 			n, err := in.Source.GetRowCount(ctx, ts.Name)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -145,6 +201,11 @@ func Run(ctx context.Context, in Input) (*Result, error) {
 					Message: fmt.Sprintf("Couldn't size it: %v", err)})
 			}
 			t.Rows, t.RowsFrom = n, FromCount
+		}
+		if statRows >= 0 {
+			res.Warnings = append(res.Warnings, Warning{Table: ts.Name, Type: WarnStaleStats,
+				Message: fmt.Sprintf("The source's statistics say %s rows, but it has %s (counted): they are out of date, and ANALYZE brings them up to date",
+					humanCount(statRows), humanCount(t.Rows))})
 		}
 		if size.Bytes >= 0 {
 			b := size.Bytes

@@ -18,3 +18,13 @@ type TableSize struct {
 type TableSizer interface {
 	TableSize(ctx context.Context, table string) (TableSize, error)
 }
+
+// BoundedCounter is a source that can count a table's rows up to limit,
+// reading at most limit rows: COUNT(*) over SELECT 1 ... LIMIT limit. The
+// estimate checks statistics that call a table small with it (#291), since
+// statistics can be far behind (a restored backup, a bulk load the server
+// hasn't re-analysed yet) and a full count of a table that turns out big
+// would be the scan the statistics were there to avoid.
+type BoundedCounter interface {
+	CountUpTo(ctx context.Context, table string, limit int64) (int64, error)
+}
