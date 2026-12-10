@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 
 	"gitea.homelab.local/nextdevops/XferDB/adapters"
 	"gitea.homelab.local/nextdevops/XferDB/units"
@@ -16,6 +17,9 @@ type Source struct {
 	config adapters.ConnectionConfig
 
 	filters adapters.RowFilters // #106; set before any read
+
+	keyMu sync.Mutex
+	keys  map[string][]keyCol // a table's keyset paging key (#323), looked up once
 }
 
 // SetRowFilters implements adapters.RowFilterSource: rows are read from a
@@ -95,6 +99,9 @@ func (s *Source) GetPKRange(ctx context.Context, table, pkColumn string) (int64,
 }
 
 func (s *Source) ReadBatch(ctx context.Context, table string, opts adapters.BatchOptions) (*adapters.Batch, error) {
+	if opts.Keyset {
+		return s.readKeyset(ctx, table, opts)
+	}
 	var query string
 	if opts.PKCol != "" {
 		op := "<"
