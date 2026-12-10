@@ -65,6 +65,12 @@ func pgDumpSchemaArgs(src, tgt adapters.ConnectionConfig) (args []string, ok boo
 	if src.Schema != "" {
 		// Double quotes make pg_dump match the name literally, not as a pattern.
 		args = append(args, `--schema="`+strings.ReplaceAll(src.Schema, `"`, `""`)+`"`)
+	} else {
+		// The server image's own schemas (#317): the target's image has
+		// made its own, perhaps of another version.
+		for _, s := range adapters.PostgresPlatformSchemas {
+			args = append(args, `--exclude-schema="`+s+`"`)
+		}
 	}
 	if src.Type == adapters.TypeYugabyte {
 		// A live migration's heartbeat table (adapters/postgres

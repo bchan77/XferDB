@@ -127,7 +127,8 @@ func schemaExpr(n int) string {
 }
 
 // listTables returns the base tables of the connection's own schema, or with
-// all set, of every schema except the system ones, named as described above.
+// all set, of every schema except the system ones and the server image's
+// own (notPlatform, #317), named as described above.
 // Tables the naming can't express (a dot in the table's name, or in the
 // schema of a table named "schema.table") are left out of names and returned
 // in dotted instead, quoted as SQL identifiers.
@@ -137,7 +138,7 @@ func listTables(ctx context.Context, db *sql.DB, all bool) (names, dotted []stri
 		// xferdb_cdc holds a live migration's applied positions
 		// (changes.go), never data to migrate.
 		filter = `table_schema NOT IN ('pg_catalog', 'information_schema', '` + changeStateSchema + `')
-		  AND table_schema NOT LIKE 'pg\_%'`
+		  AND table_schema NOT LIKE 'pg\_%' AND ` + notPlatform("table_schema")
 	}
 	// A live migration's heartbeats on a YugabyteDB source (yugabyte_cdc.go).
 	filter += ` AND NOT (table_schema = current_schema() AND table_name = '` + heartbeatTable + `')`
@@ -213,6 +214,7 @@ func schemasWithTables(ctx context.Context, db *sql.DB) ([]string, error) {
 		WHERE table_type = 'BASE TABLE'
 		  AND table_schema NOT IN ('pg_catalog', 'information_schema', '`+changeStateSchema+`')
 		  AND table_schema IS DISTINCT FROM current_schema()
+		  AND `+notPlatform("table_schema")+`
 		ORDER BY table_schema`)
 	if err != nil {
 		return nil, err
