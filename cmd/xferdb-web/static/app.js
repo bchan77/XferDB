@@ -3338,14 +3338,15 @@ function schemaStepsCard(steps, running) {
   const secs = (st) => ((st.finished_at ? Date.parse(st.finished_at) : now) - Date.parse(st.started_at)) / 1000;
   const kinds = { index: 'Index', foreign_key: 'Foreign key', check: 'Check' };
   const count = (status) => steps.filter((st) => st.status === status).length;
-  const done = count('done'), active = count('running'), failed = count('failed');
+  const done = count('done'), active = count('running'), failed = count('failed'), skipped = count('skipped');
   const first = Math.min(...steps.map((st) => Date.parse(st.started_at)));
   const last = Math.max(...steps.map((st) => (st.finished_at ? Date.parse(st.finished_at) : now)));
   const badge = (st) => st.status === 'done' ? '<span class="badge ok">done</span>'
     : st.status === 'failed' ? '<span class="badge fail">failed</span>'
+    : st.status === 'skipped' ? '<span class="badge warn">skipped</span>'
     : '<span class="badge progress">running</span>';
-  // Running and failed first, then the slowest.
-  const order = { running: 0, failed: 1, done: 2 };
+  // Running, failed and skipped first, then the slowest.
+  const order = { running: 0, failed: 1, skipped: 2, done: 3 };
   const sorted = [...steps].sort((a, b) => order[a.status] - order[b.status] || secs(b) - secs(a));
   const rows = sorted.map((st) => `
     <tr>
@@ -3360,8 +3361,8 @@ function schemaStepsCard(steps, running) {
   return `
     <div class="card">
       <strong>Indexes &amp; constraints</strong>
-      <div class="hint">${done} done${active ? `, ${active} running` : ''}${failed ? `, ${failed} failed` : ''} · ${fmtDuration((last - first) / 1000)}${running ? ' so far' : ' in all'}. Running and failed first, then the slowest.</div>
-      <details ${running || failed ? 'open' : ''} style="margin-top:8px;">
+      <div class="hint">${done} done${active ? `, ${active} running` : ''}${failed ? `, ${failed} failed` : ''}${skipped ? `, ${skipped} skipped (a foreign key to a table not migrated)` : ''} · ${fmtDuration((last - first) / 1000)}${running ? ' so far' : ' in all'}. Running, failed and skipped first, then the slowest.</div>
+      <details ${running || failed || skipped ? 'open' : ''} style="margin-top:8px;">
         <summary>${steps.length} statement(s)</summary>
         <div class="schema-steps-wrap"><table class="schema-steps">
           <thead><tr><th>Status</th><th>Kind</th><th>Name</th><th>Table</th><th>Started</th><th>Took</th></tr></thead>

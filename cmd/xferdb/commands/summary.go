@@ -181,6 +181,9 @@ func printSummary(s *summary.Migration, allNames bool) {
 			if st.Failed > 0 {
 				p += fmt.Sprintf(", %d failed", st.Failed)
 			}
+			if st.Skipped > 0 {
+				p += fmt.Sprintf(", %d skipped (references a table not migrated)", st.Skipped)
+			}
 			parts = append(parts, p)
 		}
 		fmt.Printf("  Created after the copy: %s\n", strings.Join(parts, " · "))
