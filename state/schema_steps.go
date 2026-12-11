@@ -16,7 +16,7 @@ type SchemaStep struct {
 	Name        string     `json:"name"`
 	StartedAt   time.Time  `json:"started_at"`
 	FinishedAt  *time.Time `json:"finished_at,omitempty"`
-	Status      string     `json:"status"` // running, done, failed
+	Status      string     `json:"status"` // running, done, failed, skipped (#257)
 	Attempts    int        `json:"attempts"`
 	Error       string     `json:"error,omitempty"`
 }
@@ -32,7 +32,7 @@ func (m *MetaDB) StartSchemaStep(ctx context.Context, s SchemaStep) (int64, erro
 	return res.LastInsertId()
 }
 
-// FinishSchemaStep records a step's end: status done or failed.
+// FinishSchemaStep records a step's end: status done, failed or skipped.
 func (m *MetaDB) FinishSchemaStep(ctx context.Context, id int64, status string, attempts int, errText string, at time.Time) error {
 	_, err := m.db.ExecContext(ctx, `
 		UPDATE migration_schema_steps SET status = ?, attempts = ?, error = ?, finished_at = ? WHERE id = ?`,

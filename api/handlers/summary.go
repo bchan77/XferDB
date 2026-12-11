@@ -218,6 +218,8 @@ func BuildSummary(ctx context.Context, db *state.MetaDB, id string) (*summary.Mi
 				c.Done++
 			case "failed":
 				c.Failed++
+			case "skipped":
+				c.Skipped++
 			default:
 				c.Other++
 			}

@@ -20,6 +20,7 @@ type schemaJob struct {
 	table string   // the table it is created on
 	name  string   // the index's or constraint's name
 	locks []string // the tables it changes: its own, and a foreign key's referenced table
+	ref   string   // a foreign key's referenced table (target name)
 	run   func(ctx context.Context) error
 }
 
@@ -43,7 +44,7 @@ func (e *Engine) schemaJobs(tables []adapters.TableSchema) (indexes, constraints
 			if fk.RefTable != "" && fk.RefTable != table {
 				locks = append(locks, fk.RefTable)
 			}
-			constraints = append(constraints, schemaJob{kind: "foreign_key", table: table, name: fk.Name, locks: locks,
+			constraints = append(constraints, schemaJob{kind: "foreign_key", table: table, name: fk.Name, locks: locks, ref: fk.RefTable,
 				run: func(ctx context.Context) error {
 					return e.target.CreateConstraints(ctx, table, []adapters.ForeignKey{fk}, nil)
 				}})
@@ -97,6 +98,11 @@ func (e *Engine) runSchemaJobs(ctx context.Context, tables []adapters.TableSchem
 			indexes, constraints = keep(indexes), keep(constraints)
 		}
 	}
+	constraints, unreachable := e.withoutUnreachableFKs(ctx, tables, constraints)
+	for _, j := range unreachable {
+		e.skipSchemaJob(ctx, j)
+		skipped++
+	}
 	if workers < 1 || e.serialDDL() {
 		workers = 1
 	}
@@ -107,6 +113,64 @@ func (e *Engine) runSchemaJobs(ctx context.Context, tables []adapters.TableSchem
 		}
 	}
 	return nil
+}
+
+// withoutUnreachableFKs splits off the foreign keys whose referenced table is
+// neither one of tables (this run's) nor already on the target (#257): with
+// --tables selecting orders but not the things it references, adding the key
+// can only fail, after every row is copied. Such a key is skipped (see
+// skipSchemaJob) and the summary lists it as missing on the target. When the
+// target's tables can't be listed, every key is kept, as before.
+func (e *Engine) withoutUnreachableFKs(ctx context.Context, tables []adapters.TableSchema, jobs []schemaJob) (keep, unreachable []schemaJob) {
+	inRun := map[string]bool{}
+	for _, t := range tables {
+		inRun[strings.ToLower(e.renames.Schema(t).Name)] = true
+	}
+	var onTarget map[string]bool
+	for _, j := range jobs {
+		if j.kind != "foreign_key" || j.ref == "" || inRun[strings.ToLower(j.ref)] {
+			keep = append(keep, j)
+			continue
+		}
+		if onTarget == nil {
+			onTarget = map[string]bool{}
+			listed, err := e.target.ListTables(ctx)
+			if err != nil {
+				slog.Warn("engine: list target tables for foreign keys", "migration_id", e.migrationID, "error", err)
+				return jobs, nil
+			}
+			for _, t := range listed {
+				onTarget[strings.ToLower(t.Name)] = true
+			}
+		}
+		if onTarget[strings.ToLower(j.ref)] {
+			keep = append(keep, j)
+		} else {
+			unreachable = append(unreachable, j)
+		}
+	}
+	return keep, unreachable
+}
+
+// skipSchemaJob records a foreign key withoutUnreachableFKs left out: a
+// warning, and a migration_schema_steps row with status "skipped" and why.
+func (e *Engine) skipSchemaJob(ctx context.Context, j schemaJob) {
+	why := fmt.Sprintf("skipped: it references %s, which this migration didn't select and the target doesn't have; "+
+		"migrate %s too (or create it on the target), then run again to add the key", j.ref, j.ref)
+	slog.Warn("migration.post_schema_skipped", "migration_id", e.migrationID, "kind", j.kind,
+		"table", j.table, "name", j.name, "references", j.ref)
+	if e.migrationID == "" {
+		return
+	}
+	now := time.Now()
+	id, err := e.db.StartSchemaStep(ctx, state.SchemaStep{MigrationID: e.migrationID, Kind: j.kind,
+		Table: j.table, Name: j.name, StartedAt: now})
+	if err == nil {
+		err = e.db.FinishSchemaStep(ctx, id, "skipped", 0, why, now)
+	}
+	if err != nil {
+		slog.Warn("engine: record schema step", "migration_id", e.migrationID, "step", j.name, "error", err)
+	}
 }
 
 // schemaProgress is runSchemaJobs's shared state.

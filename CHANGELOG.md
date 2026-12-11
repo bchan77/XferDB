@@ -171,6 +171,11 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **`--tables` no longer fails a run over a foreign key to a table it didn't select** (#257). When the
+  referenced table is neither in the run nor already on the target, the key is skipped instead of failing
+  the migration after every row was copied. The skip is logged as a warning, recorded as a *skipped*
+  step in the *Indexes & constraints* card, shown in `xferdb summary` and listed as missing on the target
+  in the summary. Migrating the referenced table later creates the key.
 - **PostgreSQL: a foreign key referencing a partitioned table no longer fails** (#320). With pg_dump
   making the schema, the post-data step left out pg_dump's `INDEX ATTACH` statements, which attach each
   partition's index to the partitioned table's. Without them the partitioned table's primary key and

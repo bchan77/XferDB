@@ -53,7 +53,10 @@ type SchemaStepCount struct {
 	Kind   string `json:"kind"`
 	Done   int    `json:"done"`
 	Failed int    `json:"failed"`
-	Other  int    `json:"other,omitempty"` // running or interrupted
+	// Skipped: foreign keys to a table the run didn't select and the target
+	// doesn't have (#257), left out rather than failing the run.
+	Skipped int `json:"skipped,omitempty"`
+	Other   int `json:"other,omitempty"` // running or interrupted
 }
 
 // Validation is a validation run's outcome, table results counted.
