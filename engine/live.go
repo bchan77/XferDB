@@ -224,6 +224,12 @@ func nativeSchemaFor(project *adapters.Project, plan []state.SchemaPlanRow) bool
 	if iam.Enabled(project.SourceConfig) || iam.Enabled(project.TargetConfig) {
 		return false
 	}
+	// A run of some tables (--tables) makes only theirs: pg_dump's sections
+	// cover the whole schema, and pre-data's --clean (--recreate-schema)
+	// dropped and recreated tables the run never selected, emptying them (#338).
+	if len(project.TransferConfig.Tables) > 0 {
+		return false
+	}
 	if !adapters.PostgresFamily(project.SourceConfig.Type) || !adapters.PostgresFamily(project.TargetConfig.Type) || len(plan) > 0 || len(project.TransferConfig.ExcludeColumns) > 0 || len(project.TransferConfig.Transforms) > 0 || len(project.TransferConfig.RenameTables) > 0 || len(project.TransferConfig.RenameColumns) > 0 || !hasPgTools() {
 		return false
 	}

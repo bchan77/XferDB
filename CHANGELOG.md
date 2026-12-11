@@ -171,6 +171,10 @@ All notable changes to XferDB are documented here.
   can roll back, so a resumed migration repeats a few batches.
 
 ### Fixed
+- **PostgreSQL to PostgreSQL: `--tables` with `--recreate-schema` no longer empties the tables it didn't
+  select** (#338). The schema came from pg_dump's pre-data section, which covers every table, and `--clean`
+  dropped and recreated tables outside the run, leaving them empty on the target while the run reported
+  success. A run of some tables now creates only those tables. Runs of every table still use pg_dump.
 - **`--tables` no longer fails a run over a foreign key to a table it didn't select** (#257). When the
   referenced table is neither in the run nor already on the target, the key is skipped instead of failing
   the migration after every row was copied. The skip is logged as a warning, recorded as a *skipped*
