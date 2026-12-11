@@ -4,6 +4,26 @@ All notable changes to XferDB are documented here.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-11
+
+Reshape data on the way: rename tables and columns, leave columns out, copy only some rows, and
+mask or change values (sha256, sha512, null, default, set), from the CLI, the config file or a
+table's page in the web UI (#106). Also new: MariaDB as a source and target, AWS IAM sign-in for
+RDS and Aurora, a migration summary that compares source and target object by object, several
+workers per MongoDB collection, and Oracle 19c live mining from the root container (beta).
+Migrations are 2-4x faster on disks with slow fsync, and many PostgreSQL schema cases now migrate:
+partitioned and inherited tables, generated and identity columns, user-defined types, standalone
+sequences. A `--tables` run with `--recreate-schema` from PostgreSQL to PostgreSQL no longer
+empties the tables it didn't select (#338).
+
+Upgrading from 1.3.0 needs no configuration changes, but three things behave differently:
+- a config file that fails to load now stops `migrate` and `project create`, where it used to be
+  silently ignored (#260);
+- a `--tables` run skips, with a warning, a foreign key to a table it didn't select and that isn't
+  on the target, instead of failing (#257);
+- the state directory now holds `state.db-wal` and `state.db-shm` next to `state.db`; copy them
+  together while the server runs (#274).
+
 ### Added
 - **`sha512` masking rule** (#278). `--transform users.email=sha512`, `{"users": {"email": "sha512"}}` in
   `transforms`, or *sha512 (mask)* in the Values tab's rule picker. It works like `sha256`, but the
